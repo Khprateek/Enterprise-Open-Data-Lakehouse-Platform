@@ -48,6 +48,7 @@ def run_sales_transforms():
 
     # 2. Ensure schema & target table exist with Iceberg ZSTD compression
     print("⚙️ Ensuring nessie.marts namespace and fact_sales_summary table exist...")
+    
     spark.sql("CREATE NAMESPACE IF NOT EXISTS nessie.marts")
 
     spark.sql("""
@@ -137,19 +138,28 @@ def run_sales_transforms():
         VALUES (s.event_date, s.product_id, s.total_revenue, s.total_units_sold, s.transaction_count, s.avg_order_value)
         """)
 
-    print("✅ Successfully wrote nessie.marts.fact_sales_summary!")
+    print("Successfully wrote nessie.marts.fact_sales_summary!")
 
 
 def run_inventory_health_transforms():
     """Build Gold-tier Inventory Health & Optimization Mart."""
     source_table = None
-    for candidate in ["nessie.inventory.structured_events", "nessie.inventory.raw_events"]:
-        try:
-            spark.table(candidate)
-            source_table = candidate
-            break
-        except Exception:
-            continue
+    try:
+        if spark.table("nessie.inventory.structured_events").count() > 0:
+            source_table = "nessie.inventory.structured_events"
+        elif spark.table("nessie.inventory.raw_events").count() > 0:
+            source_table = "nessie.inventory.raw_events"
+    except Exception:
+        pass
+
+    if not source_table:
+        for candidate in ["nessie.inventory.structured_events", "nessie.inventory.raw_events"]:
+            try:
+                spark.table(candidate)
+                source_table = candidate
+                break
+            except Exception:
+                continue
 
     if not source_table:
         print("⚠️ Source inventory tables do not exist yet. Skipping inventory transform.")

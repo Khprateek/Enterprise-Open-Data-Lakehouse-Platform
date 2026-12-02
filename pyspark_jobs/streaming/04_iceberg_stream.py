@@ -3,8 +3,9 @@ import os
 import time
 
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, current_timestamp
+from pyspark.sql.functions import col, current_timestamp, from_json, lit, when
 from pyspark.sql.types import DoubleType, LongType, StringType, StructField, StructType
+from pyspark.storagelevel import StorageLevel
 
 # Setup Spark with Iceberg and Nessie configurations
 # Packages are provided via spark-submit (--packages), avoiding duplicate Ivy resolution
@@ -78,6 +79,7 @@ CREATE TABLE IF NOT EXISTS nessie.inventory.raw_events (
     kafka_timestamp TIMESTAMP,
     ingested_at TIMESTAMP
 ) USING iceberg
+PARTITIONED BY (days(ingested_at))
 TBLPROPERTIES (
     'write.parquet.compression-codec' = 'zstd',
     'write.parquet.compression-level' = '7'
@@ -94,6 +96,79 @@ CREATE TABLE IF NOT EXISTS nessie.sales.raw_events (
     kafka_timestamp TIMESTAMP,
     ingested_at TIMESTAMP
 ) USING iceberg
+PARTITIONED BY (days(ingested_at))
+TBLPROPERTIES (
+    'write.parquet.compression-codec' = 'zstd',
+    'write.parquet.compression-level' = '7'
+)
+""")
+
+spark.sql("""
+CREATE TABLE IF NOT EXISTS nessie.inventory.structured_events (
+    event_id STRING,
+    timestamp TIMESTAMP,
+    product_id STRING,
+    warehouse_id STRING,
+    quantity_change BIGINT,
+    event_type STRING,
+    ingested_at TIMESTAMP,
+    transformed_at TIMESTAMP
+) USING iceberg
+PARTITIONED BY (days(timestamp))
+TBLPROPERTIES (
+    'write.parquet.compression-codec' = 'zstd',
+    'write.parquet.compression-level' = '7'
+)
+""")
+
+spark.sql("""
+CREATE TABLE IF NOT EXISTS nessie.sales.structured_events (
+    event_id STRING,
+    timestamp TIMESTAMP,
+    product_id STRING,
+    customer_id STRING,
+    revenue DOUBLE,
+    units_sold BIGINT,
+    ingested_at TIMESTAMP,
+    transformed_at TIMESTAMP
+) USING iceberg
+PARTITIONED BY (days(timestamp))
+TBLPROPERTIES (
+    'write.parquet.compression-codec' = 'zstd',
+    'write.parquet.compression-level' = '7'
+)
+""")
+
+spark.sql("""
+CREATE TABLE IF NOT EXISTS nessie.inventory.dlq_events (
+    kafka_key STRING,
+    raw_payload STRING,
+    error_reason STRING,
+    topic STRING,
+    partition INT,
+    offset BIGINT,
+    kafka_timestamp TIMESTAMP,
+    ingested_at TIMESTAMP,
+    quarantined_at TIMESTAMP
+) USING iceberg
+TBLPROPERTIES (
+    'write.parquet.compression-codec' = 'zstd',
+    'write.parquet.compression-level' = '7'
+)
+""")
+
+spark.sql("""
+CREATE TABLE IF NOT EXISTS nessie.sales.dlq_events (
+    kafka_key STRING,
+    raw_payload STRING,
+    error_reason STRING,
+    topic STRING,
+    partition INT,
+    offset BIGINT,
+    kafka_timestamp TIMESTAMP,
+    ingested_at TIMESTAMP,
+    quarantined_at TIMESTAMP
+) USING iceberg
 TBLPROPERTIES (
     'write.parquet.compression-codec' = 'zstd',
     'write.parquet.compression-level' = '7'
@@ -101,8 +176,15 @@ TBLPROPERTIES (
 """)
 
 
-def start_stream(topic, table_name):
-    print(f"Listening to Kafka Topic: {topic} -> nessie.{table_name}...")
+
+
+def start_stream(topic, domain, schema):
+    raw_table = f"nessie.{domain}.raw_events"
+    silver_table = f"nessie.{domain}.structured_events"
+    dlq_table = f"nessie.{domain}.dlq_events"
+    max_offsets = int(os.environ.get("MAX_OFFSETS_PER_TRIGGER", "25000"))
+
+    print(f"Streaming {topic} -> Bronze: {raw_table} | Silver: {silver_table} | DLQ: {dlq_table}...")
 
     df = (
         spark.readStream.format("kafka")
@@ -110,7 +192,7 @@ def start_stream(topic, table_name):
         .option("subscribe", topic)
         .option("startingOffsets", "latest")
         .option("failOnDataLoss", "false")
-        .option("maxOffsetsPerTrigger", 50000)
+        .option("maxOffsetsPerTrigger", max_offsets)
         .option("minPartitions", 4)
         .load()
     )
@@ -125,25 +207,111 @@ def start_stream(topic, table_name):
         current_timestamp().alias("ingested_at"),
     )
 
+    schema_with_corrupt = StructType(
+        schema.fields + [StructField("_corrupt_record", StringType(), True)]
+    )
+
+    def process_micro_batch(batch_df, batch_id):
+        if batch_df.isEmpty():
+            return
+
+        batch_df.persist(StorageLevel.MEMORY_AND_DISK)
+        classified_df = None
+
+        try:
+            # 1. Bronze: save raw Kafka payload untouched for replay & other teams
+            batch_df.coalesce(4).write.format("iceberg").mode("append").save(raw_table)
+
+            # 2. Parse JSON once in PERMISSIVE mode (captures broken JSON in _corrupt_record)
+            parsed = batch_df.select(
+                col("kafka_key"),
+                col("raw_payload"),
+                col("topic"),
+                col("partition"),
+                col("offset"),
+                col("kafka_timestamp"),
+                col("ingested_at"),
+                from_json(
+                    col("raw_payload"),
+                    schema_with_corrupt,
+                    {"columnNameOfCorruptRecord": "_corrupt_record", "mode": "PERMISSIVE"},
+                ).alias("data"),
+            )
+
+            # 3. Classify bad rows vs valid rows
+            error_expr = (
+                when(col("data._corrupt_record").isNotNull(), lit("MALFORMED_JSON"))
+                .when(col("data.event_id").isNull(), lit("MISSING_EVENT_ID"))
+                .when(col("data.product_id").isNull(), lit("MISSING_PRODUCT_ID"))
+            )
+            if domain == "sales":
+                error_expr = error_expr.when(
+                    col("data.revenue").isNull() | (col("data.revenue") < 0),
+                    lit("INVALID_REVENUE"),
+                )
+            elif domain == "inventory":
+                error_expr = error_expr.when(
+                    col("data.warehouse_id").isNull(),
+                    lit("MISSING_WAREHOUSE_ID"),
+                )
+            error_expr = error_expr.otherwise(lit(None))
+
+            classified_df = parsed.withColumn("error_reason", error_expr).persist(
+                StorageLevel.MEMORY_AND_DISK
+            )
+            valid_df = classified_df.filter(col("error_reason").isNull())
+            dlq_df = classified_df.filter(col("error_reason").isNotNull())
+
+            # 4. Silver: write clean, typed columns
+            if not valid_df.isEmpty():
+                field_cols = [
+                    col(f"data.{f.name}").cast("timestamp")
+                    if f.name == "timestamp"
+                    else col(f"data.{f.name}")
+                    for f in schema.fields
+                ]
+                valid_output = valid_df.select(
+                    *field_cols,
+                    col("ingested_at"),
+                    current_timestamp().alias("transformed_at"),
+                )
+                valid_output.coalesce(4).write.format("iceberg").mode("append").save(silver_table)
+
+            # 5. DLQ: quarantine bad rows without crashing the stream
+            if not dlq_df.isEmpty():
+                dlq_output = dlq_df.select(
+                    col("kafka_key"),
+                    col("raw_payload"),
+                    col("error_reason"),
+                    col("topic"),
+                    col("partition"),
+                    col("offset"),
+                    col("kafka_timestamp"),
+                    col("ingested_at"),
+                    current_timestamp().alias("quarantined_at"),
+                )
+                dlq_output.coalesce(1).write.format("iceberg").mode("append").save(dlq_table)
+        finally:
+            if classified_df is not None:
+                classified_df.unpersist()
+            batch_df.unpersist()
+
     chkpt_base = os.environ.get(
         "CHECKPOINT_BASE_DIR", "/opt/spark/work-dir/streaming/checkpoints"
     ).rstrip("/")
-    chkpt_path = f"{chkpt_base}/v2_iceberg_{table_name.replace('.','_')}_chkpt"
+    chkpt_path = f"{chkpt_base}/v3_iceberg_{domain}_unified_chkpt"
 
     return (
-        raw_df.coalesce(4)
-        .writeStream.format("iceberg")
-        .outputMode("append")
-        .trigger(processingTime="5 seconds")
-        .option("path", f"nessie.{table_name}")
+        raw_df.writeStream.trigger(processingTime="5 seconds")
         .option("checkpointLocation", chkpt_path)
+        .foreachBatch(process_micro_batch)
         .start()
     )
 
 
 # ── Start Streams ─────────────────────────────────────────────────────────────
-inv_query = start_stream("inventory_events", "inventory.raw_events")
-sales_query = start_stream("sales_events", "sales.raw_events")
+inv_query = start_stream("inventory_events", "inventory", inventory_schema)
+sales_query = start_stream("sales_events", "sales", sales_schema)
 
 print("Both streams are running! Metrics reporting active.")
 

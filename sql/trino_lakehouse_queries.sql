@@ -6,15 +6,15 @@
 -- 1. Verify Active Namespaces & Catalogs
 SHOW SCHEMAS FROM iceberg;
 
--- 2. Inspect Iceberg Raw Streaming Ingestion Tables
+-- 2. Inspect Iceberg Silver Structured Sales Events
 SELECT 
     product_id,
     COUNT(*) as total_orders,
     SUM(units_sold) as total_units,
     ROUND(SUM(revenue), 2) as gross_revenue,
-    MIN(from_unixtime(timestamp)) as earliest_order,
-    MAX(from_unixtime(timestamp)) as latest_order
-FROM iceberg.sales.raw_events
+    MIN(timestamp) as earliest_order,
+    MAX(timestamp) as latest_order
+FROM iceberg.sales.structured_events
 GROUP BY product_id
 ORDER BY gross_revenue DESC
 LIMIT 10;
@@ -25,7 +25,7 @@ SELECT
     event_type,
     COUNT(*) as movement_events,
     SUM(quantity_change) as net_stock_delta
-FROM iceberg.inventory.raw_events
+FROM iceberg.inventory.structured_events
 GROUP BY warehouse_id, event_type
 ORDER BY warehouse_id, event_type;
 

@@ -1,5 +1,4 @@
 import os
-import time
 
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, current_timestamp, from_json, lit, when
@@ -239,7 +238,7 @@ def start_transform(schema, source_table, target_table):
     chkpt_path = f"{chkpt_base}/v2_transform_{target_table.replace('.','_')}_chkpt"
 
     return (
-        df.writeStream.trigger(processingTime="10 seconds")
+        df.writeStream.trigger(availableNow=True)
         .option("checkpointLocation", chkpt_path)
         .foreachBatch(process_micro_batch)
         .start()
@@ -249,21 +248,7 @@ def start_transform(schema, source_table, target_table):
 inv_query = start_transform(inventory_schema, "inventory.raw_events", "inventory.structured_events")
 sales_query = start_transform(sales_schema, "sales.raw_events", "sales.structured_events")
 
-print("Both transforms running! Press Ctrl+C to stop.")
-
-try:
-    while True:
-        for q in [inv_query, sales_query]:
-            if q.exception():
-                print(f"[CRITICAL] Transform failed: {q.exception()}")
-                inv_query.stop()
-                sales_query.stop()
-                raise q.exception()
-        time.sleep(5)
-except (KeyboardInterrupt, SystemExit):
-    print("Stopping transforms gracefully...")
-    try:
-        inv_query.stop()
-        sales_query.stop()
-    except Exception:
-        pass
+print("Running incremental Bronze -> Silver backfill (availableNow=True)...")
+inv_query.awaitTermination()
+sales_query.awaitTermination()
+print("Backfill complete.")

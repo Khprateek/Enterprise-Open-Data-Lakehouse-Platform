@@ -35,7 +35,7 @@ def delivery_report(err, msg):
             print(f"[DELIVERY ERROR #{ec}] topic={msg.topic()} partition={msg.partition()} err={err}", flush=True)
 
 
-def worker_produce(worker_id, target_rate_per_worker=0, max_events=0):
+def worker_produce(worker_id, target_rate_per_worker=0, max_events=0, poison_rate=0.0):
     """
     Worker function to produce messages continuously.
     - Default (target_rate_per_worker=0): High-throughput mode (~15,000+ events/sec per worker)
@@ -99,13 +99,24 @@ def worker_produce(worker_id, target_rate_per_worker=0, max_events=0):
                 "units_sold": random.randint(1, 5)
             }
 
+        if poison_rate > 0 and random.random() < poison_rate:
+            payload = (
+                b"{broken_json"
+                if random.random() < 0.5
+                else json.dumps(
+                    {"event_id": str(uuid.uuid4()), "product_id": "PRD-BAD", "revenue": -10.0}
+                ).encode("utf-8")
+            )
+        else:
+            payload = json.dumps(event).encode("utf-8")
+
         # Async produce with natural backpressure
         while running:
             try:
                 producer.produce(
                     topic,
                     key=event["product_id"].encode('utf-8'),
-                    value=json.dumps(event).encode('utf-8'),
+                    value=payload,
                     callback=delivery_report
                 )
                 break
@@ -147,6 +158,7 @@ def main():
     parser.add_argument("--workers", type=int, default=2, help="Number of worker processes (default: 2 for ~30K ev/s)")
     parser.add_argument("--rate", type=int, default=0, help="Optional target rate limit in events/sec (0 = normal high-throughput)")
     parser.add_argument("--max-events", type=int, default=0, help="Optional max events per worker before exiting (0 = infinite)")
+    parser.add_argument("--poison-rate", type=float, default=0.0, help="Fraction of bad events to inject for DLQ testing (e.g. 0.02)")
     args = parser.parse_args()
 
     num_workers = max(1, args.workers)
@@ -158,7 +170,7 @@ def main():
 
     processes = []
     for i in range(num_workers):
-        p = multiprocessing.Process(target=worker_produce, args=(i, rate_per_worker, args.max_events))
+        p = multiprocessing.Process(target=worker_produce, args=(i, rate_per_worker, args.max_events, args.poison_rate))
         p.start()
         processes.append(p)
 
