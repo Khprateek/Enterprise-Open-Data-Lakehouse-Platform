@@ -1,7 +1,7 @@
 import os
 
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, current_timestamp, from_json, lit, when
+from pyspark.sql.functions import col, current_timestamp, from_json, lit, max as spark_max, min as spark_min, sum as _spark_sum, when
 from pyspark.sql.types import DoubleType, LongType, StringType, StructField, StructType
 from pyspark.storagelevel import StorageLevel
 
@@ -22,7 +22,7 @@ spark = (
     .config("spark.sql.catalog.nessie.s3.access-key-id", "test")
     .config("spark.sql.catalog.nessie.s3.secret-access-key", "test")
     .config("spark.sql.catalog.nessie.s3.path-style-access", "true")
-    .config("spark.sql.catalog.nessie.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
+    .config("spark.sql.catalog.nessie.io-impl", "org.apache.iceberg.io.ResolvingFileIO")
     .config("spark.hadoop.fs.s3a.endpoint", "http://s3:4566")
     .config("spark.hadoop.fs.s3a.access.key", "test")
     .config("spark.hadoop.fs.s3a.secret.key", "test")
@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS nessie.inventory.structured_events (
     ingested_at TIMESTAMP,
     transformed_at TIMESTAMP
 ) USING iceberg
+PARTITIONED BY (days(timestamp))
 TBLPROPERTIES (
     'write.parquet.compression-codec' = 'zstd',
     'write.parquet.compression-level' = '7'
@@ -89,6 +90,7 @@ CREATE TABLE IF NOT EXISTS nessie.sales.structured_events (
     ingested_at TIMESTAMP,
     transformed_at TIMESTAMP
 ) USING iceberg
+PARTITIONED BY (days(timestamp))
 TBLPROPERTIES (
     'write.parquet.compression-codec' = 'zstd',
     'write.parquet.compression-level' = '7'
@@ -108,6 +110,7 @@ CREATE TABLE IF NOT EXISTS nessie.inventory.dlq_events (
     ingested_at TIMESTAMP,
     quarantined_at TIMESTAMP
 ) USING iceberg
+PARTITIONED BY (days(ingested_at))
 TBLPROPERTIES (
     'write.parquet.compression-codec' = 'zstd',
     'write.parquet.compression-level' = '7'
@@ -126,6 +129,7 @@ CREATE TABLE IF NOT EXISTS nessie.sales.dlq_events (
     ingested_at TIMESTAMP,
     quarantined_at TIMESTAMP
 ) USING iceberg
+PARTITIONED BY (days(ingested_at))
 TBLPROPERTIES (
     'write.parquet.compression-codec' = 'zstd',
     'write.parquet.compression-level' = '7'
@@ -146,7 +150,7 @@ def start_transform(schema, source_table, target_table):
 
     def process_micro_batch(batch_df, batch_id):
         # Micro-batch empty check (fast-path skip)
-        if batch_df.rdd.isEmpty():
+        if batch_df.isEmpty():
             return
 
         # 1. Parse JSON with PERMISSIVE mode capturing syntax errors in _corrupt_record
@@ -189,13 +193,21 @@ def start_transform(schema, source_table, target_table):
         classified_df.persist(StorageLevel.MEMORY_AND_DISK)
 
         try:
-            valid_df = classified_df.filter(col("error_reason").isNull())
-            dlq_df = classified_df.filter(col("error_reason").isNotNull())
+
+            stats = classified_df.agg(
+                _spark_sum(when(col("error_reason").isNull(), 1).otherwise(0)).alias("valid_cnt"),
+                _spark_sum(when(col("error_reason").isNotNull(), 1).otherwise(0)).alias("dlq_cnt"),
+                spark_min(col("data.timestamp").cast("timestamp")).alias("min_ts"),
+                spark_max(col("data.timestamp").cast("timestamp")).alias("max_ts"),
+                spark_min(col("ingested_at")).alias("min_ing"),
+                spark_max(col("ingested_at")).alias("max_ing"),
+            ).first()
 
             # 4. Write valid records to Silver structured table
-            if not valid_df.rdd.isEmpty():
+            if stats["valid_cnt"]:
+                valid_df = classified_df.filter(col("error_reason").isNull())
                 field_cols = [
-                    col(f"data.{f.name}").cast("timestamp")
+                    col(f"data.{f.name}").cast("timestamp").alias(f.name)
                     if f.name == "timestamp"
                     else col(f"data.{f.name}")
                     for f in schema.fields
@@ -205,12 +217,21 @@ def start_transform(schema, source_table, target_table):
                     col("ingested_at"),
                     current_timestamp().alias("transformed_at"),
                 )
-                valid_output.coalesce(4).write.format("iceberg").mode("append").save(
-                    f"nessie.{target_table}"
-                )
+
+                existing_tbl = spark.table(f"nessie.{target_table}")
+                if stats["min_ts"] is not None and stats["max_ts"] is not None:
+                    existing_tbl = existing_tbl.filter((col("timestamp") >= stats["min_ts"]) & (col("timestamp") <= stats["max_ts"]))
+
+
+                new_valid = valid_output.join(existing_tbl.select("event_id"), on="event_id", how="left_anti")
+                if not new_valid.isEmpty():
+                    new_valid.coalesce(4).write.format("iceberg").mode("append").save(
+                        f"nessie.{target_table}"
+                    )
 
             # 5. Write poisoned / corrupt records to DLQ table (Zero overhead when 100% data is clean)
-            if not dlq_df.rdd.isEmpty():
+            if stats["dlq_cnt"]:
+                dlq_df = classified_df.filter(col("error_reason").isNotNull())
                 dlq_output = dlq_df.select(
                     col("kafka_key"),
                     col("raw_payload"),
@@ -222,13 +243,25 @@ def start_transform(schema, source_table, target_table):
                     col("ingested_at"),
                     current_timestamp().alias("quarantined_at"),
                 )
-                print(
-                    f"  [DLQ ALERT] Batch {batch_id}: Quarantining {dlq_output.count()} bad record(s) -> nessie.{dlq_table}"
-                )
-                dlq_output.coalesce(1).write.format("iceberg").mode("append").save(
-                    f"nessie.{dlq_table}"
+
+                existing_dlq = spark.table(f"nessie.{dlq_table}").filter(
+                    (col("ingested_at") >= stats["min_ing"])
+                    & (col("ingested_at") <= stats["max_ing"])
+                ).select(
+                    "topic", "partition", "offset"
                 )
 
+                new_dlq = dlq_output.join(
+                    existing_dlq, on=["topic", "partition", "offset"], how="left_anti"
+                )
+
+                if not new_dlq.isEmpty():
+                    print(
+                        f"  [DLQ ALERT] Batch {batch_id}: Quarantining new bad record(s) -> nessie.{dlq_table}"
+                    )
+                    new_dlq.coalesce(2).write.format("iceberg").mode("append").save(
+                        f"nessie.{dlq_table}"
+                    )
         finally:
             classified_df.unpersist()
 

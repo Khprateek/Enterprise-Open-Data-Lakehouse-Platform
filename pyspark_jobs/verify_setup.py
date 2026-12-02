@@ -15,11 +15,10 @@ Usage (PowerShell):
 """
 
 import os
+import platform
+import socket
 import sys
 import tempfile
-import platform
-import subprocess
-import socket
 
 # Make sure we import from the project root
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

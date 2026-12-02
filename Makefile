@@ -8,7 +8,8 @@ PYTHON := python
 DOCKER_COMPOSE := docker compose
 
 .PHONY: help install up down restart status logs ps \
-        generator stream transform maintenance dashboard \
+        generator generator-throttled generator-dlq-test \
+        stream silver-transform transform maintenance dashboard \
         test benchmark lint format clean
 
 help: ## Show this help message
@@ -43,6 +44,9 @@ generator: ## Run the high-throughput Kafka telemetry generator
 generator-throttled: ## Run generator at steady-state 1000 events/sec
 	$(PYTHON) scripts/kafka_data_generator.py --workers 1 --rate 1000
 
+generator-dlq-test: ## Run finite generator batch with 5% poison pills for DLQ testing
+	$(PYTHON) scripts/kafka_data_generator.py --workers 1 --rate 500 --max-events 2000 --poison-rate 0.05
+
 stream: ## Launch the PySpark Structured Streaming Kafka -> Iceberg job
 	docker exec -it spark-master /opt/spark/bin/spark-submit \
 		--master local[4] \
@@ -51,6 +55,15 @@ stream: ## Launch the PySpark Structured Streaming Kafka -> Iceberg job
 		--conf spark.sql.shuffle.partitions=8 \
 		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/streaming/04_iceberg_stream.py
+
+silver-transform: ## Run idempotent Bronze -> Silver + DLQ backfill transform
+	docker exec -it spark-master /opt/spark/bin/spark-submit \
+		--master local[4] \
+		--driver-memory 1g \
+		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
+		--conf spark.sql.shuffle.partitions=8 \
+		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
+		/opt/spark/work-dir/streaming/06_iceberg_transform.py
 
 transform: ## Run batch deduplication and Gold mart materialization
 	docker exec -it spark-master /opt/spark/bin/spark-submit \

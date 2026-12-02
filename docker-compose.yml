@@ -11,12 +11,19 @@ services:
       KAFKA_HEAP_OPTS: "-Xmx256M -Xms128M"
     ports:
       - "2181:2181"
+    healthcheck:
+      test: ["CMD-SHELL", "cub zk-ready localhost:2181 5 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 10s
 
   kafka:
     image: confluentinc/cp-kafka:7.4.0
     container_name: kafka
     depends_on:
-      - zookeeper
+      zookeeper:
+        condition: service_healthy
     ports:
       - "29092:29092"
       - "9092:9092"
@@ -29,6 +36,12 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_HEAP_OPTS: "-Xmx512M -Xms512M"
       KAFKA_JVM_PERFORMANCE_OPTS: "-server -XX:+UseG1GC -XX:MaxGCPauseMillis=20 -XX:InitiatingHeapOccupancyPercent=35"
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 8
+      start_period: 15s
 
   # ----------------------------------------------------
   # 2. LOCALSTACK (S3 Object Storage for Data Lake)
@@ -43,6 +56,12 @@ services:
       - "4566:4566"
     volumes:
       - ./docker/s3-init:/etc/localstack/init/ready.d
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:4566/_localstack/health >/dev/null && awslocal s3api head-bucket --bucket warehouse >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 8
+      start_period: 10s
 
   # ----------------------------------------------------
   # 3. NESSIE (Iceberg Catalog)
@@ -54,6 +73,12 @@ services:
       - JAVA_OPTS=-Xmx384m
     ports:
       - "19120:19120"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:19120/api/v1/config >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 8
+      start_period: 15s
 
   # ----------------------------------------------------
   # 4. TRINO (Distributed SQL Engine)
@@ -66,8 +91,10 @@ services:
     volumes:
       - ./docker/trino/iceberg.properties:/etc/trino/catalog/iceberg.properties
     depends_on:
-      - s3
-      - nessie
+      s3:
+        condition: service_healthy
+      nessie:
+        condition: service_healthy
 
   # ----------------------------------------------------
   # 5. SPARK ENGINE (Stream & Batch Compute)
@@ -86,5 +113,18 @@ services:
       - "7077:7077"
     volumes:
       - ./pyspark_jobs:/opt/spark/work-dir
+    depends_on:
+      kafka:
+        condition: service_healthy
+      s3:
+        condition: service_healthy
+      nessie:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080 >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 15s
     command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
 

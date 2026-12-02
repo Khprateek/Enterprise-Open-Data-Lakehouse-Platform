@@ -1,13 +1,24 @@
 import json
+import logging
 import os
 import threading
 import time
 
-import trino
 from confluent_kafka import Consumer, TopicPartition
 from fastapi import APIRouter
+import trino
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+def _safe_close(resource, name: str) -> None:
+    """Close a database or Kafka client resource without masking prior errors."""
+    if resource is not None:
+        try:
+            resource.close()
+        except Exception as exc:
+            logger.debug("Failed closing %s: %s", name, exc)
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -63,18 +74,11 @@ def get_mart_metrics():
                 "total_transactions": int(row[2] or 0),
             }
     except Exception as e:
+        logger.warning("Failed fetching Gold mart metrics from Trino: %s", e)
         result["iceberg"]["error"] = str(e)
     finally:
-        if cursor:
-            try:
-                cursor.close()
-            except Exception:
-                pass
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        _safe_close(cursor, "Trino cursor")
+        _safe_close(conn, "Trino connection")
 
     return result
 
@@ -106,8 +110,8 @@ def get_live_metrics():
                 sales_count = int(r[0])
                 result["iceberg"]["sales_rows"] = sales_count
                 total_ice_rows += sales_count
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed counting sales.raw_events: %s", exc)
 
         # Query inventory raw events
         try:
@@ -117,8 +121,8 @@ def get_live_metrics():
                 inv_count = int(r[0])
                 result["iceberg"]["inventory_rows"] = inv_count
                 total_ice_rows += inv_count
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed counting inventory.raw_events: %s", exc)
 
         result["iceberg"]["total_rows"] = total_ice_rows
 
@@ -133,18 +137,11 @@ def get_live_metrics():
             speed_metrics["iceberg_rows"] = total_ice_rows
             speed_metrics["iceberg_timestamp"] = current_time
     except Exception as e:
+        logger.warning("Failed fetching Gold mart metrics from Trino: %s", e)
         result["iceberg"]["error"] = str(e)
     finally:
-        if cursor:
-            try:
-                cursor.close()
-            except Exception:
-                pass
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        _safe_close(cursor, "Trino cursor")
+        _safe_close(conn, "Trino connection")
 
     return result
 
@@ -193,8 +190,8 @@ def get_inventory_health():
                     "low_stock_warnings": int(sum_row[2] or 0),
                     "optimal": int(sum_row[3] or 0),
                 }
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed fetching inventory health summary: %s", exc)
 
         # 2. Priority items ordered by risk
         try:
@@ -227,21 +224,14 @@ def get_inventory_health():
                         "status": r[5],
                     }
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed fetching top inventory stockout risks: %s", exc)
     except Exception as e:
+        logger.warning("Failed fetching inventory health metrics: %s", e)
         result["error"] = str(e)
     finally:
-        if cursor:
-            try:
-                cursor.close()
-            except Exception:
-                pass
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        _safe_close(cursor, "Trino cursor")
+        _safe_close(conn, "Trino connection")
 
     return result
 
@@ -274,8 +264,8 @@ def get_dlq_metrics():
             r = cursor.fetchone()
             if r and r[0] is not None:
                 result["sales_dlq_count"] = int(r[0])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed counting sales.dlq_events: %s", exc)
 
         # Count inventory DLQ
         try:
@@ -283,52 +273,51 @@ def get_dlq_metrics():
             r = cursor.fetchone()
             if r and r[0] is not None:
                 result["inventory_dlq_count"] = int(r[0])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed counting inventory.dlq_events: %s", exc)
 
         result["total_quarantined"] = result["sales_dlq_count"] + result["inventory_dlq_count"]
 
-        # Fetch recent quarantine events across sales DLQ
-        try:
-            cursor.execute("""
-                SELECT
-                    CAST(quarantined_at AS VARCHAR),
-                    topic,
-                    partition,
-                    offset,
-                    error_reason,
-                    raw_payload
-                FROM sales.dlq_events
-                ORDER BY quarantined_at DESC
-                LIMIT 5
-            """)
-            for row in cursor.fetchall():
-                payload = row[5] or ""
-                result["recent_events"].append(
-                    {
-                        "quarantined_at": row[0],
-                        "topic": row[1],
-                        "partition": row[2],
-                        "offset": row[3],
-                        "error_reason": row[4],
-                        "raw_payload": (payload[:75] + "...") if len(payload) > 75 else payload,
-                    }
-                )
-        except Exception:
-            pass
+        # Fetch recent quarantine events across both sales and inventory DLQ tables
+        combined_recent = []
+        for domain, table_name in [("sales", "sales.dlq_events"), ("inventory", "inventory.dlq_events")]:
+            try:
+                cursor.execute(f"""
+                    SELECT
+                        CAST(quarantined_at AS VARCHAR),
+                        topic,
+                        partition,
+                        offset,
+                        error_reason,
+                        raw_payload
+                    FROM {table_name}
+                    ORDER BY quarantined_at DESC
+                    LIMIT 5
+                """)
+                for row in cursor.fetchall():
+                    payload = row[5] or ""
+                    combined_recent.append(
+                        {
+                            "domain": domain,
+                            "quarantined_at": row[0],
+                            "topic": row[1],
+                            "partition": row[2],
+                            "offset": row[3],
+                            "error_reason": row[4],
+                            "raw_payload": (payload[:75] + "...") if len(payload) > 75 else payload,
+                        }
+                    )
+            except Exception as exc:
+                logger.warning("Failed fetching recent DLQ rows from %s: %s", table_name, exc)
+
+        combined_recent.sort(key=lambda x: x["quarantined_at"] or "", reverse=True)
+        result["recent_events"] = combined_recent[:10]
     except Exception as e:
+        logger.warning("Failed fetching DLQ metrics: %s", e)
         result["error"] = str(e)
     finally:
-        if cursor:
-            try:
-                cursor.close()
-            except Exception:
-                pass
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        _safe_close(cursor, "Trino cursor")
+        _safe_close(conn, "Trino connection")
 
     return result
 
@@ -376,8 +365,8 @@ def get_kafka_metrics():
                         low, high = consumer.get_watermark_offsets(p, timeout=0.8)
                         if high is not None and high > 0:
                             total_high += high
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Failed reading Kafka watermark for %s[%s]: %s", topic, p.partition, exc)
 
                 result["topics"][topic]["total_events"] = total_high
 
@@ -395,14 +384,11 @@ def get_kafka_metrics():
             kafka_metrics_state["topics"][t]["total_events"] = data["total_events"]
         kafka_metrics_state["timestamp"] = current_time
     except Exception as e:
+        logger.warning("Failed fetching Kafka metrics: %s", e)
         result["healthy"] = False
         result["error"] = str(e)
     finally:
-        if consumer:
-            try:
-                consumer.close()
-            except Exception:
-                pass
+        _safe_close(consumer, "Kafka consumer")
 
     return result
 
@@ -417,7 +403,7 @@ def get_spark_metrics():
         try:
             with open(ice_path, "r", encoding="utf-8") as f:
                 result["iceberg"] = json.load(f)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed reading %s: %s", ice_path, exc)
 
     return result

@@ -1,23 +1,52 @@
+from contextlib import asynccontextmanager
+import logging
 import os
+import signal
 import subprocess
+import sys
+import threading
+from typing import Dict
+
+from confluent_kafka.admin import AdminClient
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.requests import Request
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi.requests import Request
-from typing import Dict, Optional
-import threading
-import signal
-import socket
 import requests
-from contextlib import asynccontextmanager
-from confluent_kafka.admin import AdminClient
+
+logger = logging.getLogger(__name__)
 
 # Paths
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-VENV_PYTHON = os.path.join(PROJECT_ROOT, ".venv", "Scripts", "python.exe")
 LOGS_DIR = os.path.join(PROJECT_ROOT, "dashboard", "logs")
 os.makedirs(LOGS_DIR, exist_ok=True)
+
+
+def _resolve_python_executable() -> str:
+    """Resolve the project virtualenv Python executable across Windows and POSIX."""
+    candidates = (
+        [os.path.join(PROJECT_ROOT, ".venv", "Scripts", "python.exe")]
+        if os.name == "nt"
+        else [
+            os.path.join(PROJECT_ROOT, ".venv", "bin", "python"),
+            os.path.join(PROJECT_ROOT, ".venv", "bin", "python3"),
+        ]
+    )
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return sys.executable
+
+
+def _runner_command(script_stem: str) -> list[str]:
+    """Return the OS-appropriate launcher command for a script in scripts/."""
+    if os.name == "nt":
+        return [os.path.join(PROJECT_ROOT, "scripts", f"{script_stem}.cmd")]
+    return ["bash", os.path.join(PROJECT_ROOT, "scripts", f"{script_stem}.sh")]
+
+
+VENV_PYTHON = _resolve_python_executable()
 
 # Process management
 processes: Dict[str, subprocess.Popen] = {}
@@ -25,9 +54,11 @@ _proc_lock = threading.Lock()
 
 COMMANDS = {
     "generator": [VENV_PYTHON, os.path.join(PROJECT_ROOT, "scripts", "kafka_data_generator.py"), "--workers", "2"],
-    "stream_iceberg": [os.path.join(PROJECT_ROOT, "scripts", "run_iceberg_stream.cmd")],
-    "transform_iceberg": [os.path.join(PROJECT_ROOT, "scripts", "run_iceberg_batch_transform.cmd")],
-    "maintenance_iceberg": [os.path.join(PROJECT_ROOT, "scripts", "run_iceberg_maintenance.cmd")],
+    "generator_dlq": [VENV_PYTHON, os.path.join(PROJECT_ROOT, "scripts", "kafka_data_generator.py"), "--workers", "1", "--rate", "500", "--max-events", "2000", "--poison-rate", "0.05"],
+    "stream_iceberg": _runner_command("run_iceberg_stream"),
+    "silver_transform_iceberg": _runner_command("run_iceberg_transform"),
+    "transform_iceberg": _runner_command("run_iceberg_batch_transform"),
+    "maintenance_iceberg": _runner_command("run_iceberg_maintenance"),
 }
 
 
@@ -44,8 +75,8 @@ async def lifespan(app: FastAPI):
                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     else:
                         os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed stopping process %s during shutdown: %s", pid, exc)
 
 
 app = FastAPI(title="Open Lakehouse Control Tower", lifespan=lifespan)
@@ -75,21 +106,22 @@ def manage_process(process_id: str, action: str):
                 return {"status": "already running", "process_id": process_id, "pid": proc.pid}
 
             cmd = COMMANDS[process_id]
-            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+            popen_kwargs = {}
+            if os.name == 'nt':
+                popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                popen_kwargs["start_new_session"] = True
 
             # Capture combined stdout and stderr to log file
             log_path = os.path.join(LOGS_DIR, f"{process_id}.log")
-            err_file = open(log_path, "a", encoding="utf-8")
-            try:
+            with open(log_path, "a", encoding="utf-8") as err_file:
                 proc = subprocess.Popen(
                     cmd,
                     cwd=PROJECT_ROOT,
                     stdout=err_file,
                     stderr=subprocess.STDOUT,
-                    creationflags=creationflags
+                    **popen_kwargs,
                 )
-            finally:
-                err_file.close()
 
             processes[process_id] = proc
             return {"status": "started", "process_id": process_id, "pid": proc.pid}
@@ -104,13 +136,15 @@ def manage_process(process_id: str, action: str):
             else:
                 try:
                     os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed terminating process group for %s: %s", process_id, exc)
 
             if "iceberg" in process_id:
                 try:
                     if "stream" in process_id:
                         target_script = "04_iceberg_stream.py"
+                    elif "silver_transform" in process_id:
+                        target_script = "06_iceberg_transform.py"
                     elif "maintenance" in process_id:
                         target_script = "06_iceberg_maintenance.py"
                     else:
@@ -118,8 +152,8 @@ def manage_process(process_id: str, action: str):
 
                     subprocess.run(["docker", "exec", "spark-master", "pkill", "-f", target_script],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed stopping Spark script for %s: %s", process_id, exc)
 
             try:
                 proc.wait(timeout=3)
@@ -148,8 +182,8 @@ def get_status():
                             lines = f.readlines()
                             if lines:
                                 error_msg = "".join(lines[-15:])
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("Failed reading log %s: %s", log_path, exc)
                 status_dict[pid] = {
                     "state": "stopped",
                     "exit_code": proc.poll() if proc else None,
@@ -223,7 +257,7 @@ def health_check():
         r = requests.get('http://localhost:8081', timeout=2)
         health["spark"] = {
             "status": "ok" if r.status_code == 200 else "warning",
-            "details": f"Master WebUI Active (port 8081)"
+            "details": "Master WebUI Active (port 8081)"
         }
     except Exception as e:
         health["spark"] = {"status": "error", "details": "Spark Master WebUI unreachable"}

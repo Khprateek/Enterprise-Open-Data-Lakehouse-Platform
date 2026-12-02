@@ -265,7 +265,7 @@ def start_stream(topic, domain, schema):
             # 4. Silver: write clean, typed columns
             if not valid_df.isEmpty():
                 field_cols = [
-                    col(f"data.{f.name}").cast("timestamp")
+                    col(f"data.{f.name}").cast("timestamp").alias(f.name)
                     if f.name == "timestamp"
                     else col(f"data.{f.name}")
                     for f in schema.fields
@@ -324,8 +324,8 @@ def write_atomic_metrics(data):
         with open(temp_file, "w", encoding="utf-8") as f:
             json.dump(data, f)
         os.replace(temp_file, metrics_file)
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[WARN] Failed writing atomic metrics file {metrics_file}: {exc}")
 
 
 # Immediately register active queries in metrics file
@@ -401,8 +401,8 @@ except (KeyboardInterrupt, SystemExit):
     try:
         inv_query.stop()
         sales_query.stop()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[WARN] Error stopping streaming queries cleanly: {exc}")
     write_atomic_metrics(
         {
             "inventory": {

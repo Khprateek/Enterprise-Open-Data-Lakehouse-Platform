@@ -62,6 +62,18 @@ with DAG(
         python_callable=check_lakehouse_health,
     )
 
+    # Stage 1.5: Idempotent Bronze -> Silver + DLQ catch-up backfill
+    pyspark_silver_transformation = BashOperator(
+        task_id="pyspark_silver_transformation",
+        bash_command="""
+            docker exec spark-master /opt/spark/bin/spark-submit \
+              --master local[4] \
+              --conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
+              --packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
+              /opt/spark/work-dir/streaming/06_iceberg_transform.py
+        """,
+    )
+
     # Stage 2: Batch transformation & deduplication
     pyspark_batch_transformation = BashOperator(
         task_id="pyspark_batch_transformation",
@@ -87,6 +99,10 @@ with DAG(
         task_id="trino_data_quality_audit",
         bash_command="""
             docker exec trino trino --execute "
+                SELECT 'sales.structured_events' as mart, COUNT(*) as total_records FROM iceberg.sales.structured_events
+                UNION ALL
+                SELECT 'inventory.structured_events' as mart, COUNT(*) as total_records FROM iceberg.inventory.structured_events
+                UNION ALL
                 SELECT 'fact_sales_summary' as mart, COUNT(*) as total_records FROM iceberg.marts.fact_sales_summary
                 UNION ALL
                 SELECT 'fact_inventory_health' as mart, COUNT(*) as total_records FROM iceberg.marts.fact_inventory_health;
@@ -99,6 +115,7 @@ with DAG(
     (
         start
         >> verify_lakehouse_catalog
+        >> pyspark_silver_transformation
         >> pyspark_batch_transformation
         >> iceberg_table_maintenance
         >> trino_data_quality_audit

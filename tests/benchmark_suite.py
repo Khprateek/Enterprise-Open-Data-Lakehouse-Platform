@@ -20,19 +20,19 @@ Usage (Run when ready to execute benchmarks):
     python tests/benchmark_suite.py --test resilience
 """
 
-import os
-import sys
-import time
-import json
-import uuid
 import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
 import statistics
 import subprocess
-from datetime import datetime
-from pathlib import Path
+import sys
+import time
+import uuid
 
-import trino
 from confluent_kafka import Consumer, TopicPartition
+import trino
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = PROJECT_ROOT / "tests" / "output"
@@ -203,7 +203,7 @@ def run_capacity_test() -> dict:
     conn, cur = get_trino_cursor()
     try:
         cur.execute("""
-            SELECT 
+            SELECT
                 COALESCE(SUM(record_count), 0) AS total_records,
                 COALESCE(SUM(file_size_in_bytes), 0) AS total_parquet_bytes,
                 COUNT(*) AS file_count
@@ -216,7 +216,7 @@ def run_capacity_test() -> dict:
 
         # Also check Gold mart compression (pure typed columns, no raw_payload JSON string)
         cur.execute("""
-            SELECT 
+            SELECT
                 COALESCE(SUM(record_count), 0),
                 COALESCE(SUM(file_size_in_bytes), 0)
             FROM iceberg.marts."fact_sales_summary$files"
@@ -275,8 +275,13 @@ def run_scalability_test(run_compaction: bool = False) -> dict:
         # 2. Optional compaction run
         if run_compaction and before_files > 1:
             print("  [Compacting]      Executing Iceberg rewrite_data_files bin-packing procedure...")
+            maintenance_cmd = (
+                ["cmd.exe", "/c", str(PROJECT_ROOT / "scripts" / "run_iceberg_maintenance.cmd")]
+                if os.name == "nt"
+                else ["bash", str(PROJECT_ROOT / "scripts" / "run_iceberg_maintenance.sh")]
+            )
             subprocess.run(
-                ["cmd.exe", "/c", str(PROJECT_ROOT / "scripts" / "run_iceberg_maintenance.cmd")],
+                maintenance_cmd,
                 cwd=str(PROJECT_ROOT),
                 check=False,
             )
@@ -294,7 +299,7 @@ def run_scalability_test(run_compaction: bool = False) -> dict:
         # 3. Benchmark Trino OLAP query latency over Gold Mart (5 warm iterations)
         latencies_ms = []
         query = """
-            SELECT 
+            SELECT
                 event_date,
                 product_id,
                 total_revenue,
@@ -345,7 +350,7 @@ def run_resilience_test() -> dict:
     conn, cur = get_trino_cursor()
     try:
         cur.execute("""
-            SELECT 
+            SELECT
                 snapshot_id,
                 committed_at,
                 operation,
@@ -397,7 +402,7 @@ def main():
     args = parser.parse_args()
 
     results = {
-        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "benchmarks": {},
     }
 

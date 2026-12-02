@@ -1,13 +1,13 @@
 # Automated Data Quality & Referential Integrity Validation Suite
 import os
 import sys
-import pyarrow.parquet as pq
+
 import pandas as pd
-import numpy as np
+
 
 def run_validation(data_dir: str = "data/raw"):
     print("=" * 80)
-    print(f"AUTOMATED DATA VALIDATION SUITE")
+    print("AUTOMATED DATA VALIDATION SUITE")
     print(f"Target Directory: {data_dir}")
     print("=" * 80)
 
@@ -18,23 +18,23 @@ def run_validation(data_dir: str = "data/raw"):
         print("VALIDATION SUMMARY: 0 PASSED | 0 FAILED (SKIPPED)")
         print("=" * 80)
         return True
-    
+
     # Load all parquet tables or directories
     tables = {}
     for f in os.listdir(data_dir):
         item_path = os.path.join(data_dir, f)
         t_name = f.replace(".parquet", "") if f.endswith(".parquet") else f
-        
+
         try:
             # pd.read_parquet seamlessly handles both single files and partition directories
             tables[t_name] = pd.read_parquet(item_path)
             print(f"  Loaded {t_name}: {len(tables[t_name]):,} rows")
-        except Exception as e:
+        except Exception:
             # Skip items that are not valid parquet data (like .csv, etc.)
             continue
-            
+
     results = []
-    
+
     def assert_check(test_name: str, passed: bool, details: str = ""):
         status = "PASSED" if passed else "FAILED"
         print(f"[{status}] {test_name}: {details}")
@@ -61,7 +61,7 @@ def run_validation(data_dir: str = "data/raw"):
         "FactCustomerReturns": "ReturnLineKey",
         "FactSupplierMonthlyPerformance": "SupplierMonthlyKey",
     }
-    
+
     for t_name, pk in pk_map.items():
         if t_name in tables:
             df = tables[t_name]
@@ -74,14 +74,14 @@ def run_validation(data_dir: str = "data/raw"):
     dim_supp_keys = set(tables["DimSupplier"]["SupplierKey"])
     dim_wh_keys = set(tables["DimWarehouse"]["WarehouseKey"])
     dim_cust_keys = set(tables["DimCustomerChannel"]["CustomerChannelKey"])
-    
+
     # FactSales FKs
     df_sales = tables["FactSales"]
     bad_order_dates = set(df_sales["OrderDateKey"]) - dim_date_keys
     bad_prod_sales = set(df_sales["ProductKey"]) - dim_prod_keys
     bad_cust_sales = set(df_sales["CustomerChannelKey"]) - dim_cust_keys
     bad_wh_sales = set(df_sales["WarehouseKey"]) - dim_wh_keys
-    
+
     assert_check("FactSales -> DimDate (OrderDateKey)", len(bad_order_dates) == 0, f"{len(bad_order_dates)} orphan dates")
     assert_check("FactSales -> DimProduct (ProductKey)", len(bad_prod_sales) == 0, f"{len(bad_prod_sales)} orphan products")
     assert_check("FactSales -> DimCustomerChannel", len(bad_cust_sales) == 0, f"{len(bad_cust_sales)} orphan customers")
@@ -163,7 +163,7 @@ def run_validation(data_dir: str = "data/raw"):
     passed_count = sum([1 for r in results if r["Status"] == "PASSED"])
     print(f"VALIDATION SUMMARY: {passed_count} PASSED | {failed_count} FAILED")
     print("=" * 80)
-    
+
     return failed_count == 0
 
 if __name__ == "__main__":

@@ -100,13 +100,21 @@ def worker_produce(worker_id, target_rate_per_worker=0, max_events=0, poison_rat
             }
 
         if poison_rate > 0 and random.random() < poison_rate:
-            payload = (
-                b"{broken_json"
-                if random.random() < 0.5
-                else json.dumps(
+            if random.random() < 0.5:
+                payload = b"{broken_json"
+            elif topic == "sales_events":
+                payload = json.dumps(
                     {"event_id": str(uuid.uuid4()), "product_id": "PRD-BAD", "revenue": -10.0}
                 ).encode("utf-8")
-            )
+            else:
+                payload = json.dumps(
+                    {
+                        "event_id": str(uuid.uuid4()),
+                        "product_id": "PRD-BAD",
+                        "warehouse_id": None,
+                        "quantity_change": 5,
+                    }
+                ).encode("utf-8")
         else:
             payload = json.dumps(event).encode("utf-8")
 

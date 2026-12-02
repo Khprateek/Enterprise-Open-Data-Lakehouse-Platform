@@ -3,7 +3,11 @@
 set -e
 
 echo "Running Iceberg Batch Transformations in Docker..."
-docker exec -it spark-master /opt/spark/bin/spark-submit \
+DOCKER_FLAGS=()
+if [ -t 0 ] && [ -t 1 ]; then
+    DOCKER_FLAGS+=(-it)
+fi
+docker exec "${DOCKER_FLAGS[@]}" spark-master /opt/spark/bin/spark-submit \
   --master "local[4]" \
   --driver-memory 1g \
   --conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \

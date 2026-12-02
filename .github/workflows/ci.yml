@@ -32,8 +32,8 @@ jobs:
 
       - name: Lint with Ruff
         run: |
-          # Fail if there are syntax errors or undefined names
-          ruff check . --select=E9,F63,F7,F82
+          # Fail on syntax errors, undefined names, unused imports, or trailing whitespace
+          ruff check . --select=E9,F63,F7,F82,F401,W291,W293
           # Report all other informational lints without failing build
           ruff check . --exit-zero
 
@@ -41,9 +41,17 @@ jobs:
         run: |
           python -m compileall -q pyspark_jobs/ scripts/ dashboard/ tests/
 
+      - name: Run unit & platform tests
+        run: |
+          pytest -v tests/
+
       - name: Validate dataset schemas & tests
         run: |
-          python tests/validate_dataset.py
+          if [ -d "data/sample" ]; then
+            python tests/validate_dataset.py data/sample
+          else
+            python tests/validate_dataset.py
+          fi
 
   docker-compose-validate:
     name: Docker Topology Validation
