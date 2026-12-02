@@ -55,32 +55,40 @@ def main():
         "nessie.marts.fact_inventory_health",
     ]
 
+    failed_tables = []
+
     for table in tables:
         print(f"🔄 Running maintenance for {table}...")
 
         try:
-            # 1. Compaction: Rewrite Data Files with ZSTD compression
+            # 1. Compaction: Rewrite Data Files (uses table property write.parquet.compression-codec = zstd)
             print("  -> Rewriting data files (Compacting small files to ZSTD)...")
-            spark.sql(
-                f"CALL nessie.system.rewrite_data_files(table => '{table}', options => map('compression-codec', 'zstd'))"
-            )
+            spark.sql(f"CALL nessie.system.rewrite_data_files(table => '{table}')")
 
-            # 2. Expire old snapshots
-            print("  -> Expiring old snapshots...")
-            # Using retain_last to keep a reasonable amount of history for time travel, while clearing old ones
-            spark.sql(f"CALL nessie.system.expire_snapshots(table => '{table}', retain_last => 10)")
-
-            # 3. Rewrite manifests
+            # 2. Rewrite manifests (metadata optimization)
             print("  -> Rewriting manifest files...")
             spark.sql(f"CALL nessie.system.rewrite_manifests(table => '{table}')")
+
+            # 3. Expire old snapshots only when table GC is enabled (Nessie disables gc.enabled by default
+            #    to protect branches/time-travel; running expire_snapshots with gc.enabled=false throws ValidationException)
+            gc_row = spark.sql(f"SHOW TBLPROPERTIES {table} ('gc.enabled')").first()
+            gc_enabled = gc_row is not None and str(gc_row["value"]).lower() == "true"
+            if gc_enabled:
+                print("  -> Expiring old snapshots...")
+                spark.sql(f"CALL nessie.system.expire_snapshots(table => '{table}', retain_last => 10)")
+            else:
+                print("  -> Skipping expire_snapshots (gc.enabled is false under Nessie catalog).")
 
             print(f"✅ Maintenance complete for {table}.")
         except Exception as e:
             print(f"❌ Error during maintenance for {table}: {e}")
+            failed_tables.append(table)
+
+    spark.stop()
+    if failed_tables:
+        raise RuntimeError(f"Maintenance failed for tables: {', '.join(failed_tables)}")
 
     print("🎉 All maintenance operations completed.")
-    spark.stop()
-
 
 if __name__ == "__main__":
     main()

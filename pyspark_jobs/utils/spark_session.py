@@ -6,7 +6,6 @@ Configures Apache Iceberg, Project Nessie catalog, and S3A / S3FileIO storage.
 
 Usage:
     from pyspark_jobs.utils.spark_session import get_spark_session
-
     spark = get_spark_session(env="local")   # local development
     spark = get_spark_session(env="cluster") # Docker Spark cluster
 """
@@ -28,25 +27,21 @@ def get_spark_session(
 ) -> SparkSession:
     """
     Build and return a configured SparkSession for Apache Iceberg and Nessie.
-
     Args:
         env:        Execution environment: "local" (host machine) or "cluster" (containerized).
         app_name:   Application name shown in Spark UI.
         extra_conf: Additional Spark config key-value pairs.
-
     Returns:
         A fully-configured SparkSession ready for Iceberg ACID table operations.
     """
     conf = SparkConf()
     conf.setAppName(app_name)
-
     # ── Host / Network Endpoint Resolution ─────────────────────────────────────
     # If running inside Docker, services resolve to 'nessie' and 's3'.
     # If running on the host machine, services resolve to 'localhost'.
     is_docker = env == "cluster" or os.path.exists("/.dockerenv")
     default_nessie_host = "nessie" if is_docker else "localhost"
     default_s3_host = "s3" if is_docker else "localhost"
-
     nessie_uri = os.getenv("NESSIE_URI", f"http://{default_nessie_host}:19120/api/v1")
     s3_endpoint = os.getenv("S3_ENDPOINT", f"http://{default_s3_host}:4566")
     s3_warehouse = os.getenv("S3_WAREHOUSE", "s3://warehouse")
@@ -55,11 +50,9 @@ def get_spark_session(
 
     # ── Master & Resource Settings ─────────────────────────────────────────────
     if env == "local":
-        conf.setMaster("local[*]")
-        conf.set("spark.driver.memory", os.getenv("SPARK_DRIVER_MEMORY", "4g"))
-        conf.set("spark.executor.memory", os.getenv("SPARK_EXECUTOR_MEMORY", "4g"))
-        conf.set("spark.sql.shuffle.partitions", os.getenv("SPARK_SHUFFLE_PARTITIONS", "8"))
-        conf.set("spark.sql.adaptive.enabled", "true")
+        default_driver_mem = "4g"
+        default_executor_mem = "4g"
+        default_shuffle_partitions = "8"
         conf.set("spark.sql.adaptive.coalescePartitions.enabled", "true")
 
         # Auto-detect winutils HADOOP_HOME on Windows
@@ -69,13 +62,40 @@ def get_spark_session(
             if os.path.isdir(winutils_dir):
                 os.environ["HADOOP_HOME"] = winutils_dir
                 logger.info("Auto-set HADOOP_HOME = %s", winutils_dir)
-
     elif env == "cluster":
-        conf.setMaster(os.getenv("SPARK_MASTER_URL", "spark://spark-master:7077"))
-        conf.set("spark.driver.memory", "2g")
-        conf.set("spark.executor.memory", "2g")
-        conf.set("spark.sql.shuffle.partitions", os.getenv("SPARK_SHUFFLE_PARTITIONS", "16"))
-        conf.set("spark.sql.adaptive.enabled", "true")
+        default_driver_mem = "2g"
+        default_executor_mem = "2g"
+        default_shuffle_partitions = "16"
+    else:
+        raise ValueError(f"Unsupported SPARK environment: {env}. Use 'local' or 'cluster'.")
+
+    conf.set("spark.sql.adaptive.enabled", "true")
+
+    # Apply resource defaults only when not already supplied by env vars or spark-submit
+    def _set_if_needed(key: str, env_var: str | None, default: str) -> None:
+        env_val = os.getenv(env_var) if env_var else None
+        if env_val:
+            conf.set(key, env_val)
+        elif not conf.contains(key):
+            conf.set(key, default)
+
+    _set_if_needed("spark.driver.memory", "SPARK_DRIVER_MEMORY", default_driver_mem)
+    _set_if_needed("spark.executor.memory", "SPARK_EXECUTOR_MEMORY", default_executor_mem)
+    _set_if_needed(
+        "spark.sql.shuffle.partitions",
+        "SPARK_SHUFFLE_PARTITIONS",
+        default_shuffle_partitions,
+    )
+
+    master_url = os.getenv("SPARK_MASTER_URL")
+    if master_url:
+        conf.setMaster(master_url)
+        logger.info("Using explicitly configured Spark master: %s", master_url)
+    elif env == "local" and not conf.contains("spark.master"):
+        conf.setMaster("local[*]")
+        logger.info("No SPARK_MASTER_URL or spark-submit master; defaulting local mode to local[*].")
+    else:
+        logger.info("No SPARK_MASTER_URL override. Using spark-submit/default master.")
 
     # ── Apache Iceberg & Nessie Catalog Configurations ─────────────────────────
     conf.set(
