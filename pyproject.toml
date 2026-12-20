@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 authors = [
-    { name = "Supply Chain Engineering Team" }
+    { name = "Prateek Kharwar", email = "kharwarp0202@gmail.com" }
 ]
 keywords = [
     "data-lakehouse",

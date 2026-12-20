@@ -84,14 +84,8 @@ flowchart TD
 ## 📂 Repository Structure
 
 ```text
-├── .github/                            # GitHub CI/CD workflows and community templates
-│   ├── workflows/ci.yml                # Automated test, lint & build CI pipeline
-│   ├── ISSUE_TEMPLATE/                 # Structured bug report & feature request forms
-│   │   ├── bug_report.yml
-│   │   ├── feature_request.yml
-│   │   └── config.yml
-│   ├── PULL_REQUEST_TEMPLATE.md        # Pull request verification checklist
-│   └── dependabot.yml                  # Automated weekly dependency scanning
+├── .github/                            # GitHub Actions CI pipeline
+│   └── workflows/ci.yml                # Automated test, lint & syntax CI pipeline
 ├── assets/                             # Visual media, Power BI templates & executive reports
 │   ├── Executive_Control_Tower.pbit    # Power BI template model
 │   └── Executive_Control_Tower.pdf     # Executive report export
@@ -146,15 +140,12 @@ flowchart TD
 ├── .gitattributes                      # Git line ending normalization & binary handling
 ├── .gitignore                          # Comprehensive production ignore patterns
 ├── ARCHITECTURE.md                     # Comprehensive technical architecture
-├── CODE_OF_CONDUCT.md                  # Contributor Covenant v2.1
-├── CONTRIBUTING.md                     # Contribution guidelines and workflow
 ├── docker-compose.yml                  # Complete Lakehouse Docker topology
 ├── LICENSE                             # Apache License 2.0
 ├── Makefile                            # Standard command-line automation targets
 ├── pyproject.toml                      # Modern Python packaging & tool configurations
 ├── README.md                           # Master project documentation
 ├── requirements.txt                    # Python project dependencies
-├── SECURITY.md                         # Security and vulnerability reporting policy
 └── start_environment.cmd               # Root convenience bootstrap shortcut
 ```
 
@@ -173,8 +164,8 @@ Clone the repository and install the dependencies:
 
 ```bash
 # Clone repository
-git clone https://github.com/<your-username>/Enterprise-Supply-Chain-Lakehouse.git
-cd Enterprise-Supply-Chain-Lakehouse
+git clone https://github.com/Khprateek/Enterprise-Open-Data-Lakehouse-Platform.git
+cd Enterprise-Open-Data-Lakehouse-Platform
 
 # Create and activate virtual environment
 python -m venv .venv
