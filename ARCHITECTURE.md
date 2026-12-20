@@ -9,33 +9,33 @@ This document provides an in-depth technical specification of the **Enterprise O
 
 ```mermaid
 flowchart TD
-    subgraph 1. Event Generation & Streaming Ingestion
-        G[Python Telemetry Generator\n(Multiprocessing Event Engine)] -->|JSON Telemetry| K1[(Kafka: sales_events\n16 Partitions)]
-        G -->|JSON Telemetry| K2[(Kafka: inventory_events\n16 Partitions)]
-        ZK[Zookeeper] -.->|Coordination| K1
-        ZK -.->|Coordination| K2
+    subgraph S1["1. Event Generation & Streaming Ingestion"]
+        G["Python Telemetry Generator<br/>(Multiprocessing Event Engine)"] -->|"JSON Telemetry"| K1[("Kafka: sales_events<br/>16 Partitions")]
+        G -->|"JSON Telemetry"| K2[("Kafka: inventory_events<br/>16 Partitions")]
+        ZK["Zookeeper"] -.->|"Coordination"| K1
+        ZK -.->|"Coordination"| K2
     end
 
-    subgraph 2. Distributed Stream Processing
-        SPARK_STREAM[PySpark Structured Streaming\n5s Micro-Batch · S3 WAL Checkpoints]
+    subgraph S2["2. Distributed Stream Processing"]
+        SPARK_STREAM["PySpark Structured Streaming<br/>5s Micro-Batch · S3 WAL Checkpoints"]
         K1 --> SPARK_STREAM
         K2 --> SPARK_STREAM
     end
 
-    subgraph 3. Open Lakehouse Storage & Catalog Tier
-        SPARK_STREAM -->|S3FileIO / Parquet| ICE_RAW[(MinIO / S3 Object Storage\niceberg.sales / iceberg.inventory)]
-        NESSIE[Project Nessie Catalog\nGit-like Transactional Branching\nBranch: main] -.->|Metadata & Snapshot Commits| ICE_RAW
+    subgraph S3["3. Open Lakehouse Storage & Catalog Tier"]
+        SPARK_STREAM -->|"S3FileIO / Parquet"| ICE_RAW[("MinIO / S3 Object Storage<br/>iceberg.sales / iceberg.inventory")]
+        NESSIE["Project Nessie Catalog<br/>Git-like Transactional Branching<br/>Branch: main"] -.->|"Metadata & Snapshot Commits"| ICE_RAW
     end
 
-    subgraph 4. Continuous Transformation & Table Maintenance
-        SPARK_TRANS[PySpark Transformations\nDeduplication · MERGE INTO] -->|Calculates| ICE_GOLD[(Iceberg Gold Marts\nmarts.fact_sales_summary)]
-        SPARK_MAINT[Iceberg Table Maintenance\nBin-Pack Compaction · Snapshot Expiration] -->|Optimizes| ICE_RAW
-        SPARK_MAINT -->|Optimizes| ICE_GOLD
+    subgraph S4["4. Continuous Transformation & Table Maintenance"]
+        SPARK_TRANS["PySpark Transformations<br/>Deduplication · MERGE INTO"] -->|"Calculates"| ICE_GOLD[("Iceberg Gold Marts<br/>marts.fact_sales_summary")]
+        SPARK_MAINT["Iceberg Table Maintenance<br/>Bin-Pack Compaction · Snapshot Expiration"] -->|"Optimizes"| ICE_RAW
+        SPARK_MAINT -->|"Optimizes"| ICE_GOLD
     end
 
-    subgraph 5. Analytical Serving Layer
-        TRINO[Trino Distributed SQL Engine\nMetadata Zero-Copy Optimization] -->|Federated Queries| ICE_GOLD
-        TRINO -->|Ad-Hoc Inspection| ICE_RAW
+    subgraph S5["5. Analytical Serving Layer"]
+        TRINO["Trino Distributed SQL Engine<br/>Metadata Zero-Copy Optimization"] -->|"Federated Queries"| ICE_GOLD
+        TRINO -->|"Ad-Hoc Inspection"| ICE_RAW
     end
 ```
 

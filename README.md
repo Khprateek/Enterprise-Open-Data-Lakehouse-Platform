@@ -5,7 +5,6 @@
 
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![CI](https://img.shields.io/badge/CI-Passing-brightgreen?logo=github-actions&logoColor=white)](.github/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Kafka](https://img.shields.io/badge/Apache_Kafka-3.4-231F20?logo=apache-kafka&logoColor=white)](https://kafka.apache.org/)
 [![Spark](https://img.shields.io/badge/Apache_Spark-3.5-E25A1C?logo=apache-spark&logoColor=white)](https://spark.apache.org/)
 [![Iceberg](https://img.shields.io/badge/Apache_Iceberg-v2_ACID-008282?logo=apache&logoColor=white)](https://iceberg.apache.org/)
@@ -38,33 +37,33 @@ By combining **Apache Kafka**, **PySpark Structured Streaming**, **Apache Iceber
 
 ```mermaid
 flowchart TD
-    subgraph 1. Ingestion Layer
-        G[Python Event Engine\nMultiprocessing Telemetry Generator] -->|Snappy/LZ4 JSON| K1[(Kafka: sales_events\n16 Partitions)]
-        G -->|Snappy/LZ4 JSON| K2[(Kafka: inventory_events\n16 Partitions)]
-        ZK[Zookeeper] -.->|Cluster Coordination| K1
-        ZK -.->|Cluster Coordination| K2
+    subgraph S1["1. Ingestion Layer"]
+        G["Python Event Engine<br/>Multiprocessing Telemetry Generator"] -->|"Snappy/LZ4 JSON"| K1[("Kafka: sales_events<br/>16 Partitions")]
+        G -->|"Snappy/LZ4 JSON"| K2[("Kafka: inventory_events<br/>16 Partitions")]
+        ZK["Zookeeper"] -.->|"Cluster Coordination"| K1
+        ZK -.->|"Cluster Coordination"| K2
     end
 
-    subgraph 2. Stream Processing Layer
-        SPARK[PySpark Structured Streaming\nSpark 3.5 · 5s Micro-Batch · S3 WAL Checkpoint]
+    subgraph S2["2. Stream Processing Layer"]
+        SPARK["PySpark Structured Streaming<br/>Spark 3.5 · 5s Micro-Batch · S3 WAL Checkpoint"]
         K1 --> SPARK
         K2 --> SPARK
     end
 
-    subgraph 3. Lakehouse Storage & Catalog Tier
-        SPARK -->|S3FileIO / Parquet| S3_RAW[(MinIO / S3 Object Storage\niceberg.sales / iceberg.inventory)]
-        NESSIE[Project Nessie Catalog\nGit-like Commit Log · Branch: main] -.->|Metadata & Atomic Commits| S3_RAW
+    subgraph S3["3. Lakehouse Storage & Catalog Tier"]
+        SPARK -->|"S3FileIO / Parquet"| S3_RAW[("MinIO / S3 Object Storage<br/>iceberg.sales / iceberg.inventory")]
+        NESSIE["Project Nessie Catalog<br/>Git-like Commit Log · Branch: main"] -.->|"Metadata & Atomic Commits"| S3_RAW
     end
 
-    subgraph 4. Batch Enrichment & Table Maintenance
-        SPARK_TRANS[PySpark Transformation Engine\nWindowed Deduplication · MERGE INTO] -->|Gold Marts| S3_GOLD[(marts.fact_sales_summary)]
-        SPARK_MAINT[Table Maintenance Worker\nrewrite_data_files Compaction · Expire Snapshots] -->|Optimizes Files| S3_RAW
-        SPARK_MAINT -->|Optimizes Files| S3_GOLD
+    subgraph S4["4. Batch Enrichment & Table Maintenance"]
+        SPARK_TRANS["PySpark Transformation Engine<br/>Windowed Deduplication · MERGE INTO"] -->|"Gold Marts"| S3_GOLD[("marts.fact_sales_summary")]
+        SPARK_MAINT["Table Maintenance Worker<br/>rewrite_data_files Compaction · Expire Snapshots"] -->|"Optimizes Files"| S3_RAW
+        SPARK_MAINT -->|"Optimizes Files"| S3_GOLD
     end
 
-    subgraph 5. Analytical Serving Layer
-        TRINO[Trino Distributed SQL Engine\nMetadata Zero-Copy Optimization] -->|Sub-Second OLAP| S3_GOLD
-        TRINO -->|Ad-Hoc Audits| S3_RAW
+    subgraph S5["5. Analytical Serving Layer"]
+        TRINO["Trino Distributed SQL Engine<br/>Metadata Zero-Copy Optimization"] -->|"Sub-Second OLAP"| S3_GOLD
+        TRINO -->|"Ad-Hoc Audits"| S3_RAW
     end
 ```
 
@@ -130,7 +129,6 @@ flowchart TD
 ├── .gitignore                          # Comprehensive production ignore patterns
 ├── ARCHITECTURE.md                     # Comprehensive technical architecture
 ├── docker-compose.yml                  # Complete Lakehouse Docker topology
-├── LICENSE                             # Apache License 2.0
 ├── Makefile                            # Standard command-line automation targets
 ├── pyproject.toml                      # Modern Python packaging & tool configurations
 ├── README.md                           # Master project documentation
