@@ -39,7 +39,7 @@ jobs:
 
       - name: Validate Python syntax in scripts & jobs
         run: |
-          python -m compileall -q pyspark_jobs/ scripts/ dashboard/ tests/
+          python -m compileall -q pyspark_jobs/ scripts/ tests/
 
       - name: Run unit & platform tests
         run: |

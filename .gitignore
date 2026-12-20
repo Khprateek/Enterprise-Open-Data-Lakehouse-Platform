@@ -79,8 +79,6 @@ tests/output/*
 # Logs, crash dumps & runtime diagnostics
 *.log
 logs/
-dashboard/logs/*
-!dashboard/logs/.gitkeep
 hs_err_pid*.log
 *.err
 *.out

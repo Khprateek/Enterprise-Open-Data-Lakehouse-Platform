@@ -20,7 +20,7 @@ if not exist "conf\spark\winutils\hadoop-3.3.6\bin\winutils.exe" (
 
 REM 2. Start Docker containers
 echo.
-echo [1/3] Starting Docker containers (Kafka, Zookeeper, Spark, Nessie, S3, Trino)...
+echo [1/2] Starting Docker containers (Kafka, Zookeeper, Spark, Nessie, S3, Trino)...
 docker compose up -d
 if errorlevel 1 (
     echo [ERROR] Failed to start Docker containers. Make sure Docker Desktop is running.
@@ -29,20 +29,11 @@ if errorlevel 1 (
 
 REM 3. Wait for services initialization
 echo.
-echo [2/3] Waiting for distributed services to initialize (5s)...
+echo [2/2] Waiting for distributed services to initialize (5s)...
 timeout /t 5 /nobreak > nul
 
-REM 4. Detect Python runtime
-set "PYTHON_CMD=python"
-if exist ".venv\Scripts\python.exe" (
-    set "PYTHON_CMD=.venv\Scripts\python.exe"
-)
-
-REM 5. Launch FastAPI Observability Control Tower
 echo.
-echo [3/3] Starting FastAPI Dashboard Server on http://localhost:8000 ...
-echo Press Ctrl+C to terminate the dashboard server.
-echo.
-"%PYTHON_CMD%" -m uvicorn dashboard.main:app --host 0.0.0.0 --port 8000 --reload
+echo Lakehouse environment is ready.
+echo Use .\scripts\run_iceberg_stream.cmd, .\scripts\run_iceberg_transform.cmd, or "make help" to run jobs.
 
 endlocal

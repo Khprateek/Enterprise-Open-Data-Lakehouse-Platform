@@ -29,7 +29,7 @@
 
 ## 📷 Screenshots / Logs (if applicable)
 
-<!-- Attach terminal outputs, dashboard screenshots, or benchmark metrics -->
+<!-- Attach terminal outputs, query results, or benchmark metrics -->
 
 ---
 

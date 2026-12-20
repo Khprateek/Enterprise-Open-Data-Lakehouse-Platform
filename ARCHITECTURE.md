@@ -33,13 +33,9 @@ flowchart TD
         SPARK_MAINT -->|Optimizes| ICE_GOLD
     end
 
-    subgraph 5. Analytical Serving & Observability
+    subgraph 5. Analytical Serving Layer
         TRINO[Trino Distributed SQL Engine\nMetadata Zero-Copy Optimization] -->|Federated Queries| ICE_GOLD
         TRINO -->|Ad-Hoc Inspection| ICE_RAW
-        FASTAPI[FastAPI Control Tower\nProcess Management & Telemetry API] -->|Subprocess Control| G
-        FASTAPI -->|Docker Exec| SPARK_STREAM
-        FASTAPI -->|Docker Exec| SPARK_TRANS
-        UI[Interactive Web Control Tower\nTailwind CSS · Real-Time Websockets/Polling] -->|REST / Status| FASTAPI
     end
 ```
 
@@ -101,11 +97,3 @@ Streaming ingestion frequently results in small-file fragmentation ("small-files
 1. **Bin-Packing Compaction**: Executes Iceberg's `rewrite_data_files` procedure to merge small Parquet files into optimal 128 MB blocks.
 2. **Snapshot Expiration**: Automatically expires commits older than 10 snapshots using `expire_snapshots`, pruning unreferenced physical files from S3 and reclaiming storage.
 3. **Manifest Rewriting**: Optimizes Iceberg manifest trees to reduce metadata listing overhead during Trino query planning.
-
----
-
-## 🖥️ 7. Control Tower & Observability Dashboard
-
-The operations layer (`dashboard/`) provides unified pipeline observability:
-* **FastAPI Backend**: Manages background worker processes, collects health status from Kafka, Spark, Nessie, and Trino, and exposes telemetry APIs.
-* **Interactive UI**: Real-time visualization with live Kafka broker lag/watermarks, Iceberg ingestion rates, cumulative revenues, and one-click operational controls.

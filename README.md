@@ -12,7 +12,6 @@
 [![Nessie](https://img.shields.io/badge/Project_Nessie-Git_Catalog-336699?logo=git&logoColor=white)](https://projectnessie.org/)
 [![MinIO/S3](https://img.shields.io/badge/MinIO_/_S3-Object_Storage-C72C48?logo=amazon-s3&logoColor=white)](https://min.io/)
 [![Trino](https://img.shields.io/badge/Trino-Distributed_SQL-DD00A1?logo=trino&logoColor=white)](https://trino.io/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-Control_Tower-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Code Style: Black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
 [![Linter: Ruff](https://img.shields.io/badge/Linter-Ruff-orange.svg)](https://github.com/astral-sh/ruff)
 
@@ -63,12 +62,9 @@ flowchart TD
         SPARK_MAINT -->|Optimizes Files| S3_GOLD
     end
 
-    subgraph 5. Serving & Observability Layer
+    subgraph 5. Analytical Serving Layer
         TRINO[Trino Distributed SQL Engine\nMetadata Zero-Copy Optimization] -->|Sub-Second OLAP| S3_GOLD
         TRINO -->|Ad-Hoc Audits| S3_RAW
-        FASTAPI[FastAPI Control Tower\nProcess Management & Metrics API] -->|Manages| G
-        FASTAPI -->|Monitors| SPARK
-        UI[Real-Time Control Tower UI\nTailwind CSS · Live Telemetry Polling] -->|REST / API| FASTAPI
     end
 ```
 
@@ -82,7 +78,6 @@ flowchart TD
 * **Versioned Catalog with Project Nessie**: Transactional Git-like catalog branching (`main`), enabling snapshot isolation, zero-copy rollbacks, and concurrent atomic commits.
 * **Distributed Batch & Deduplication**: Windowed event deduplication (`ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY timestamp DESC)`) and partition-pruned `MERGE INTO` operations eradicating driver OOMs and executor shuffle spills.
 * **Automated Table Maintenance**: Bin-packing compaction (`rewrite_data_files`) reducing streaming small-file fragmentation by over 80% and enforcing snapshot retention to 10 versions.
-* **Interactive Control Tower**: FastAPI dashboard providing real-time pipeline telemetry, broker partition inspection, and one-click containerized process management.
 
 ---
 
@@ -102,12 +97,6 @@ flowchart TD
 │   └── Executive_Control_Tower.pdf     # Executive report export
 ├── conf/                               # Cluster and connector configuration templates
 │   └── spark/                          # Spark winutils setup destination
-├── dashboard/                          # FastAPI Control Tower backend & web UI
-│   ├── main.py                         # Application server & process controller
-│   ├── metrics.py                      # Kafka, Iceberg, and Trino telemetry collector
-│   ├── templates/index.html            # Real-time observability dashboard
-│   ├── run_server.cmd                  # Windows dashboard launch runner
-│   └── run_server.sh                   # Linux/macOS dashboard launch runner
 ├── docker/                             # Docker bootstrap & service configs
 │   ├── s3-init/                        # LocalStack S3 bucket initialization
 │   └── trino/                          # Trino Iceberg connector catalog configuration
@@ -216,26 +205,25 @@ docker compose up -d
 ```
 *Verify containers are running via `docker ps`.*
 
-### 4. Launch the Control Tower Dashboard
-Start the FastAPI server:
+### 4. Run the Streaming & Transformation Pipelines
+Start the telemetry generator, streaming ingestion, and batch/maintenance jobs via `make` or the scripts in `scripts/`:
 
 ```bash
-# Via Make
-make dashboard
+# 1. Start producing Kafka telemetry
+make generator
 
-# Or on Windows (PowerShell / CMD)
-.\scripts\start_environment.cmd
+# 2. Launch PySpark Structured Streaming (Kafka -> Iceberg)
+make stream
 
-# Or on Linux / macOS
-./scripts/start_environment.sh
+# 3. Run deduplication & Gold mart materialization
+make silver-transform
+make transform
+
+# 4. Run Iceberg bin-pack compaction & snapshot expiration
+make maintenance
 ```
-👉 **Open your browser to: [http://localhost:8000](http://localhost:8000)**
 
-From the Control Tower UI, click:
-1. **START** on **Python Event Generator** to begin producing Kafka telemetry.
-2. **START** on **Iceberg Ingest Stream** to begin streaming Kafka data into Iceberg ACID tables.
-3. **RUN** on **Iceberg Batch Transform** to materialize Gold dimensional marts.
-4. **COMPACT** to trigger bin-pack table compaction on demand.
+*(On Windows without `make`, use `.\scripts\start_environment.cmd`, `.\scripts\run_iceberg_stream.cmd`, `.\scripts\run_iceberg_transform.cmd`, `.\scripts\run_iceberg_batch_transform.cmd`, and `.\scripts\run_iceberg_maintenance.cmd`.)*
 
 ---
 

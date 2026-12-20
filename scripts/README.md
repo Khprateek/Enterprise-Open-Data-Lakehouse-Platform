@@ -12,7 +12,7 @@ Scripts are provided in cross-platform formats:
 ## 📂 Runner Catalog
 
 ### 🚀 Bootstrap & Orchestration
-- **`start_environment.cmd`** / **`start_environment.sh`**: One-command platform bootstrap. Verifies Windows `winutils.exe` (auto-downloads if missing), starts all Docker containers, and launches the FastAPI Control Tower dashboard.
+- **`start_environment.cmd`** / **`start_environment.sh`**: One-command platform bootstrap. Verifies Windows `winutils.exe` (auto-downloads if missing) and starts all Lakehouse Docker containers.
   ```bash
   # Windows
   .\scripts\start_environment.cmd

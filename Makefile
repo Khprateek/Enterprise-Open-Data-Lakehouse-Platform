@@ -9,7 +9,7 @@ DOCKER_COMPOSE := docker compose
 
 .PHONY: help install up down restart status logs ps \
         generator generator-throttled generator-dlq-test \
-        stream silver-transform transform maintenance dashboard \
+        stream silver-transform transform maintenance \
         test benchmark lint format clean
 
 help: ## Show this help message
@@ -82,9 +82,6 @@ maintenance: ## Run table bin-packing compaction and snapshot expiration
 		--conf spark.sql.shuffle.partitions=8 \
 		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/streaming/06_iceberg_maintenance.py
-
-dashboard: ## Start the FastAPI Control Tower web dashboard
-	$(PYTHON) -m uvicorn dashboard.main:app --host 0.0.0.0 --port 8000 --reload
 
 trino-cli: ## Open Trino interactive SQL CLI inside container
 	docker exec -it trino trino --catalog iceberg --schema marts
