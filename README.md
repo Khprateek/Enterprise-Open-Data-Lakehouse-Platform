@@ -94,17 +94,6 @@ flowchart TD
 ├── docker/                             # Docker bootstrap & service configs
 │   ├── s3-init/                        # LocalStack S3 bucket initialization
 │   └── trino/                          # Trino Iceberg connector catalog configuration
-├── docs/                               # Engineering specifications & benchmark reports
-│   ├── README.md                       # Master documentation catalog & navigation map
-│   ├── BENCHMARK_AND_TESTING_SUITE.md  # Empirical methodology & proof for pipeline metrics
-│   ├── planning/                       # Project roadmap, context & sprint plans
-│   │   ├── PROJECT_PLAN.md             # Living master project plan
-│   │   └── PROJECT_CONTEXT.md          # Domain business context & requirements
-│   ├── architecture/                   # In-depth architectural specifications
-│   ├── business/                       # Business personas, processes & KPI catalog
-│   ├── data-model/                     # Kimball dimensional designs & ERDs
-│   ├── decisions/                      # Architecture Decision Records (ADRs)
-│   └── powerbi/                        # Power BI page specs & DAX calculations
 ├── powerbi/                            # DAX measures and model schemas
 │   ├── measures/                       # Modular DAX measure definitions
 │   └── model_definitions/              # Semantic model schema specification
@@ -256,16 +245,15 @@ ORDER BY committed_at DESC;
 
 Every throughput, storage compression, capacity, and query latency metric cited in this project is backed by an automated **5-Stage Engineering Benchmark Suite**:
 
-* 📄 **[Full Benchmark Methodology & Proof Specification (`docs/BENCHMARK_AND_TESTING_SUITE.md`)](docs/BENCHMARK_AND_TESTING_SUITE.md)** — Detailed mathematical derivations, system bottlenecks, and step-by-step verification SQL queries for every claim.
 * 🧪 **[Automated Benchmark Harness (`tests/benchmark_suite.py`)](tests/benchmark_suite.py)** — Executable CLI test suite that queries real Kafka broker watermarks, Spark Streaming telemetry, and Iceberg metadata tables via Trino.
 
-| Engineering Metric | Formal Test Classification | Empirical Verification Method | Reference |
-| :--- | :--- | :--- | :--- |
-| **~30,000 events/sec** & **0% Packet Loss** | **Performance & Throughput Testing** | Measures Kafka broker partition high-watermark offset deltas ($\Delta \text{Offsets}$) across 32 total partitions over a sustained 10s–60s burst using `librdkafka` C-batching (`linger.ms=5`, `lz4`, `100K` buffer pool). | [Test 1 Spec](docs/BENCHMARK_AND_TESTING_SUITE.md#1-performance--throughput-testing-ingestion-layer) |
-| **maxOffsets=50K**, **5s Trigger** & **WAL Recovery** | **Stress & Backpressure Testing** | Floods Kafka at 30K ev/s while verifying Spark Structured Streaming throttles micro-batches to `50,000` offsets/trigger without JVM OOMs and recovers cleanly from S3 WAL checkpoints. | [Test 2 Spec](docs/BENCHMARK_AND_TESTING_SUITE.md#2-stress--backpressure-testing-stream-processing-layer) |
-| **65% Storage Reduction** & **Zero-Copy Rollback** | **Resilience & Storage Efficiency Testing** | Queries `iceberg.sales."raw_events$files"` to compare raw JSON byte footprint (~168 B/row) against Dictionary + RLE encoded columnar Parquet (~52 B/row) and verifies Nessie snapshot isolation (`raw_events$snapshots`). | [Test 3 Spec](docs/BENCHMARK_AND_TESTING_SUITE.md#3-resilience--storage-efficiency-testing-lakehouse-storage-layer) |
-| **430M+ Event Capacity** & **0 Disk Spills** | **Capacity & Volume Scaling Testing** | Evaluates 4-hour peak burst capacity ($30\text{K ev/s} \times 14,400\text{s} = 432\text{M}$ events) and 24-hour steady capacity ($5\text{K ev/s} \times 86,400\text{s} = 432\text{M}$ events) while verifying windowed `ROW_NUMBER()` deduplication & `MERGE INTO` upsert throughput. | [Test 4 Spec](docs/BENCHMARK_AND_TESTING_SUITE.md#4-capacity--volume-scaling-testing-batch-compute-layer) |
-| **80%+ File Compaction** & **Sub-Second Trino OLAP** | **Scalability & Compaction Testing** | Compares uncompacted streaming micro-batch file accumulation against `CALL nessie.system.rewrite_data_files(...)` bin-packing (reducing 48 files/min to 1–4 files) and benchmarks Trino OLAP query latency ($< 1.0\text{s}$). | [Test 5 Spec](docs/BENCHMARK_AND_TESTING_SUITE.md#5-scalability--compaction-testing-serving--optimization-layer) |
+| Engineering Metric | Formal Test Classification | Empirical Verification Method |
+| :--- | :--- | :--- |
+| **~30,000 events/sec** & **0% Packet Loss** | **Performance & Throughput Testing** | Measures Kafka broker partition high-watermark offset deltas ($\Delta \text{Offsets}$) across 32 total partitions over a sustained 10s–60s burst using `librdkafka` C-batching (`linger.ms=5`, `lz4`, `100K` buffer pool). |
+| **maxOffsets=50K**, **5s Trigger** & **WAL Recovery** | **Stress & Backpressure Testing** | Floods Kafka at 30K ev/s while verifying Spark Structured Streaming throttles micro-batches to `50,000` offsets/trigger without JVM OOMs and recovers cleanly from S3 WAL checkpoints. |
+| **65% Storage Reduction** & **Zero-Copy Rollback** | **Resilience & Storage Efficiency Testing** | Queries `iceberg.sales."raw_events$files"` to compare raw JSON byte footprint (~168 B/row) against Dictionary + RLE encoded columnar Parquet (~52 B/row) and verifies Nessie snapshot isolation (`raw_events$snapshots`). |
+| **430M+ Event Capacity** & **0 Disk Spills** | **Capacity & Volume Scaling Testing** | Evaluates 4-hour peak burst capacity ($30\text{K ev/s} \times 14,400\text{s} = 432\text{M}$ events) and 24-hour steady capacity ($5\text{K ev/s} \times 86,400\text{s} = 432\text{M}$ events) while verifying windowed `ROW_NUMBER()` deduplication & `MERGE INTO` upsert throughput. |
+| **80%+ File Compaction** & **Sub-Second Trino OLAP** | **Scalability & Compaction Testing** | Compares uncompacted streaming micro-batch file accumulation against `CALL nessie.system.rewrite_data_files(...)` bin-packing (reducing 48 files/min to 1–4 files) and benchmarks Trino OLAP query latency ($< 1.0\text{s}$). |
 
 ```powershell
 # Run the complete verification suite and export JSON telemetry report
