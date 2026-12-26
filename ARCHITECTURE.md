@@ -10,10 +10,9 @@ This document provides an in-depth technical specification of the **Enterprise O
 ```mermaid
 flowchart TD
     subgraph S1["1. Event Generation & Streaming Ingestion"]
-        G["Python Telemetry Generator<br/>(Multiprocessing Event Engine)"] -->|"JSON Telemetry"| K1[("Kafka: sales_events<br/>16 Partitions")]
-        G -->|"JSON Telemetry"| K2[("Kafka: inventory_events<br/>16 Partitions")]
-        ZK["Zookeeper"] -.->|"Coordination"| K1
-        ZK -.->|"Coordination"| K2
+        G["Python Telemetry Generator<br/>(Multiprocessing Event Engine)"] -->|"JSON Telemetry"| K1[("Redpanda: sales_events<br/>16 Partitions")]
+        G -->|"JSON Telemetry"| K2[("Redpanda: inventory_events<br/>16 Partitions")]
+        RP_CONSOLE["Redpanda Console & Schema Registry<br/>Port 8082 · Port 18081"] -.->|"Cluster & Schema Ops"| K1
     end
 
     subgraph S2["2. Distributed Stream Processing"]
@@ -23,7 +22,7 @@ flowchart TD
     end
 
     subgraph S3["3. Open Lakehouse Storage & Catalog Tier"]
-        SPARK_STREAM -->|"S3FileIO / Parquet"| ICE_RAW[("LocalStack S3 / Object Storage<br/>iceberg.sales / iceberg.inventory")]
+        SPARK_STREAM -->|"S3FileIO / Parquet"| ICE_RAW[("SeaweedFS S3 / Cloudflare R2 Parity<br/>iceberg.sales / iceberg.inventory")]
         NESSIE["Project Nessie Catalog<br/>Git-like Transactional Branching<br/>Branch: main"] -.->|"Metadata & Snapshot Commits"| ICE_RAW
     end
 
@@ -41,11 +40,11 @@ flowchart TD
 
 ---
 
-## 📡 2. Ingestion Layer: Event Engine & Apache Kafka
+## 📡 2. Ingestion Layer: Event Engine & Redpanda (Kafka API)
 
 The ingestion layer simulates a global omnichannel retail and supply chain network, emitting concurrent sales orders and warehouse inventory stock changes.
 
-### Kafka Topic Configurations
+### Topic Configurations (`sales_events` & `inventory_events`)
 * **`sales_events`** (16 Partitions):
   * **Payload Schema**: `event_id` (UUID), `timestamp` (Unix epoch), `product_id` (SKU), `customer_id` (String), `revenue` (Float), `units_sold` (Integer).
   * **Ingestion Characteristics**: High burst capability, sub-millisecond producer latency, LZ4 compression.
@@ -60,7 +59,7 @@ The ingestion layer simulates a global omnichannel retail and supply chain netwo
 The stream processing engine (`04_iceberg_stream.py`) runs PySpark 3.5 on Scala 2.12 within containerized Spark clusters.
 
 ### Core Streaming Guarantees:
-1. **Dynamic Backpressure**: Configured with `spark.streaming.kafka.maxRatePerPartition` and `maxOffsetsPerTrigger=50000` to prevent memory thrashing and executor OOMs during traffic spikes.
+1. **Dynamic Backpressure**: Configured with `maxOffsetsPerTrigger=50000` (configurable via `MAX_OFFSETS_PER_TRIGGER`) to prevent memory thrashing and executor OOMs during traffic spikes.
 2. **Exactly-Once Semantics (EOS)**: Achieved via S3 write-ahead log (WAL) checkpointing combined with Apache Iceberg's transactional atomic table commits.
 3. **Trigger Interval**: Configured at a 5-second micro-batch trigger cadence, balancing latency against Parquet file size creation.
 
@@ -73,7 +72,7 @@ The lakehouse tier replaces proprietary cloud data warehouses with an open, port
 ### Decoupled Components:
 * **Table Format**: **Apache Iceberg v2** format with native row-level deletion support, hidden partitioning, and schema evolution.
 * **Metadata & Catalog**: **Project Nessie** acts as a transactional Git-like catalog. Every streaming commit is recorded as an atomic snapshot on the `main` branch, enabling zero-copy branch creation, tag isolation, and instant rollbacks.
-* **Storage Protocol**: Direct **S3FileIO** (`org.apache.iceberg.aws.s3.S3FileIO`) over LocalStack S3 (S3-compatible object storage), bypassing S3A Hadoop listing bottlenecks and achieving cloud-native multi-part upload throughput.
+* **Storage Protocol**: Direct **S3FileIO** (`org.apache.iceberg.aws.s3.S3FileIO`) over SeaweedFS S3 locally (`weed mini`, Apache 2.0) with env-driven Cloudflare R2 parity (`AWS_REGION=auto`, TLS enabled automatically when `S3_ENDPOINT` uses `https://`), bypassing S3A Hadoop listing bottlenecks and achieving cloud-native multi-part upload throughput.
 * **Compression**: ZSTD-compressed columnar Parquet files (compression level 7) with built-in column min/max statistics for partition and data file pruning.
 
 ---

@@ -17,6 +17,7 @@ from pyspark_jobs.complex_transforms.schemas import (
     SALES_SILVER_SCHEMA,
     get_payload_fields,
 )
+from pyspark_jobs.utils.pyspark_env_config import configure_windows_spark_env
 from tests.validate_dataset import run_validation
 
 
@@ -67,6 +68,7 @@ def local_spark(tmp_path_factory):
         pytest.skip("Set RUN_LOCAL_SPARK_TESTS=1 to run local JVM validation tests")
     if not shutil.which("java"):
         pytest.skip("Java is required for local Spark validation tests")
+    configure_windows_spark_env(set_python=True)
     warehouse = tmp_path_factory.mktemp("spark-warehouse")
     spark = (
         SparkSession.builder.master("local[1]")
@@ -186,6 +188,7 @@ def test_shared_silver_and_dlq_projection(local_spark):
 
 def test_validate_dataset_synthetic(local_spark):
     # Reuse local_spark guard semantics: runs full validation when RUN_LOCAL_SPARK_TESTS=1 + Java
+    assert local_spark is not None
     assert run_validation(mode="synthetic") is True
 
 

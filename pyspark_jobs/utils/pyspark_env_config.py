@@ -2,8 +2,8 @@
 pyspark_env_config.py
 =====================
 Centralised environment configuration for the Open Data Lakehouse platform.
-Reads environment variables (or falls back to defaults) for Kafka, Spark,
-Iceberg, Nessie, LocalStack S3 / S3-compatible storage, and Trino.
+Reads environment variables (or falls back to defaults) for Redpanda/Kafka, Spark,
+Iceberg, Nessie, SeaweedFS / Cloudflare R2 (S3-compatible storage), and Trino.
 
 Usage:
     from pyspark_jobs.utils.pyspark_env_config import LakehouseEnvConfig, get_lakehouse_config
@@ -14,7 +14,58 @@ Usage:
 """
 
 import os
-from dataclasses import dataclass, field
+import platform
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def load_project_env(env_path: Path | None = None) -> bool:
+    """Load `.env` from the repository root without overriding explicit env vars."""
+    target = env_path or (PROJECT_ROOT / ".env")
+    if not target.is_file():
+        return False
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return False
+    return bool(load_dotenv(dotenv_path=target, override=False))
+
+
+def configure_windows_spark_env(set_python: bool = False) -> str | None:
+    """
+    Configure Windows-specific Hadoop winutils (`HADOOP_HOME`) and optional
+    PySpark Python executable short-path overrides to avoid space-in-path issues.
+    """
+    if platform.system() != "Windows":
+        return os.environ.get("HADOOP_HOME")
+
+    if not os.environ.get("HADOOP_HOME"):
+        winutils_dir = PROJECT_ROOT / "conf" / "spark" / "winutils" / "hadoop-3.3.6"
+        if winutils_dir.is_dir():
+            os.environ["HADOOP_HOME"] = str(winutils_dir)
+
+    if set_python:
+        python_exe = sys.executable
+        if " " in python_exe:
+            try:
+                import ctypes
+
+                buf = ctypes.create_unicode_buffer(512)
+                if (
+                    ctypes.windll.kernel32.GetShortPathNameW(python_exe, buf, 512)
+                    and buf.value
+                    and os.path.exists(buf.value)
+                ):
+                    python_exe = buf.value
+            except Exception:
+                pass
+        os.environ.setdefault("PYSPARK_PYTHON", python_exe)
+        os.environ.setdefault("PYSPARK_DRIVER_PYTHON", python_exe)
+
+    return os.environ.get("HADOOP_HOME")
 
 
 def resolve_spark_env(default: str = "local") -> str:
@@ -33,7 +84,7 @@ class LakehouseEnvConfig:
     env: str = "local"
     """Spark execution environment: 'local' (host) | 'cluster' (Docker Spark)"""
 
-    # ── Kafka Streaming Broker ────────────────────────────────────────────────
+    # ── Streaming Broker (Redpanda — Kafka API Compatible) ────────────────────
     kafka_bootstrap_servers: str = "localhost:29092"
     """Kafka bootstrap servers for streaming producer and consumer."""
     kafka_sales_topic: str = "sales_events"
@@ -46,8 +97,8 @@ class LakehouseEnvConfig:
     nessie_ref: str = "main"
     """Nessie branch reference (e.g., 'main')."""
 
-    # ── Storage Layer (LocalStack S3 / S3-Compatible Object Storage) ──────────
-    s3_endpoint: str = "http://localhost:4566"
+    # ── Storage Layer (SeaweedFS S3 / Cloudflare R2 Parity) ──────────────────
+    s3_endpoint: str = "http://localhost:8333"
     """S3-compatible object storage endpoint."""
     s3_warehouse: str = "s3://warehouse"
     """Root warehouse directory for Iceberg table Parquet files."""
@@ -67,7 +118,6 @@ class LakehouseEnvConfig:
     spark_driver_memory: str = "4g"
     spark_executor_memory: str = "4g"
     spark_shuffle_partitions: int = 8
-    extra_spark_conf: dict = field(default_factory=dict)
 
 
 def get_lakehouse_config(env: str | None = None) -> LakehouseEnvConfig:
@@ -89,7 +139,7 @@ def get_lakehouse_config(env: str | None = None) -> LakehouseEnvConfig:
         kafka_starting_offsets=os.getenv("KAFKA_STARTING_OFFSETS", "earliest"),
         nessie_uri=os.getenv("NESSIE_URI", f"http://{default_nessie_host}:19120/api/v1"),
         nessie_ref=os.getenv("NESSIE_REF", "main"),
-        s3_endpoint=os.getenv("S3_ENDPOINT", f"http://{default_s3_host}:4566"),
+        s3_endpoint=os.getenv("S3_ENDPOINT", f"http://{default_s3_host}:8333"),
         s3_warehouse=os.getenv("S3_WAREHOUSE", "s3://warehouse"),
         checkpoint_base_dir=os.getenv("CHECKPOINT_BASE_DIR", "s3a://checkpoints"),
         aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID", "test"),
@@ -103,8 +153,3 @@ def get_lakehouse_config(env: str | None = None) -> LakehouseEnvConfig:
         spark_executor_memory=os.getenv("SPARK_EXECUTOR_MEMORY", "4g"),
         spark_shuffle_partitions=int(os.getenv("SPARK_SHUFFLE_PARTITIONS", "8")),
     )
-
-
-# Backward-compatibility alias
-PySparkEnvConfig = LakehouseEnvConfig
-get_pyspark_config = get_lakehouse_config

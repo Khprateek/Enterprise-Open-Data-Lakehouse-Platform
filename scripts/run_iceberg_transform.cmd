@@ -1,5 +1,5 @@
 @echo off
-echo Starting Architecture B Iceberg Real-Time Transform in Docker...
+echo Starting Iceberg Real-Time Transform in Docker...
 docker exec spark-master /opt/spark/bin/spark-submit ^
   --master local[4] ^
   --driver-memory 1g ^

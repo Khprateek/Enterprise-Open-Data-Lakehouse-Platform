@@ -15,7 +15,7 @@ echo "======================================================="
 echo ""
 
 # 1. Start Docker containers
-echo "[1/2] Starting Docker containers (Kafka, Zookeeper, Spark, Nessie, S3, Trino)..."
+echo "[1/2] Starting Docker containers (Redpanda, Spark, Nessie, SeaweedFS S3, Trino)..."
 docker compose up -d
 
 # 2. Wait for services to initialize

@@ -25,6 +25,7 @@ from complex_transforms.schemas import (  # noqa: E402
 from utils.pyspark_env_config import (  # noqa: E402
     LakehouseEnvConfig,
     get_lakehouse_config,
+    load_project_env,
     resolve_spark_env,
 )
 from utils.spark_session import get_spark_session  # noqa: E402
@@ -127,6 +128,7 @@ def start_transform(spark, cfg: LakehouseEnvConfig, domain: str, schema):
 
 
 def main() -> None:
+    load_project_env()
     env = resolve_spark_env()
     cfg = get_lakehouse_config(env=env)
     spark = get_spark_session(env=env, app_name="Iceberg-Transform-Pipeline")

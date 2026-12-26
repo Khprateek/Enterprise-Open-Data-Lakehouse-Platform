@@ -20,7 +20,7 @@ if not exist "conf\spark\winutils\hadoop-3.3.6\bin\winutils.exe" (
 
 REM 2. Start Docker containers
 echo.
-echo [1/2] Starting Docker containers (Kafka, Zookeeper, Spark, Nessie, S3, Trino)...
+echo [1/2] Starting Docker containers (Redpanda, Spark, Nessie, SeaweedFS S3, Trino)...
 docker compose up -d
 if errorlevel 1 (
     echo [ERROR] Failed to start Docker containers. Make sure Docker Desktop is running.

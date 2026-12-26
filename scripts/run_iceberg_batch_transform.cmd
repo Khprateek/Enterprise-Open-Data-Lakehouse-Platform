@@ -1,5 +1,5 @@
 @echo off
-echo Running Architecture B Iceberg Batch Transformations in Docker...
+echo Running Iceberg Batch Transformations in Docker...
 docker exec spark-master /opt/spark/bin/spark-submit ^
   --master local[4] ^
   --driver-memory 1g ^

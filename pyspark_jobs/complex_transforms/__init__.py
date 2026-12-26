@@ -1,1 +1,1 @@
-# Complex transformation jobs (BOM explosion, routing, network analysis)
+# Complex transformation jobs: canonical schemas, normalization, watermarks, and Gold marts

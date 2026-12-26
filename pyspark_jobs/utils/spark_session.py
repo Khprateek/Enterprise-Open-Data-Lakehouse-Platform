@@ -12,12 +12,11 @@ Usage:
 
 import logging
 import os
-import platform
 
 from pyspark import SparkConf
 from pyspark.sql import SparkSession
 
-from .pyspark_env_config import get_lakehouse_config
+from .pyspark_env_config import configure_windows_spark_env, get_lakehouse_config
 
 logger = logging.getLogger(__name__)
 
@@ -51,11 +50,9 @@ def get_spark_session(
         conf.set("spark.sql.adaptive.coalescePartitions.enabled", "true")
 
         # Auto-detect winutils HADOOP_HOME on Windows
-        if platform.system() == "Windows" and not os.environ.get("HADOOP_HOME"):
-            project_root = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
-            winutils_dir = os.path.join(project_root, "conf", "spark", "winutils", "hadoop-3.3.6")
-            if os.path.isdir(winutils_dir):
-                os.environ["HADOOP_HOME"] = winutils_dir
+        if not os.environ.get("HADOOP_HOME"):
+            winutils_dir = configure_windows_spark_env()
+            if winutils_dir:
                 logger.info("Auto-set HADOOP_HOME = %s", winutils_dir)
     else:
         default_driver_mem = "2g"
@@ -86,7 +83,7 @@ def get_spark_session(
         logger.info("Using explicitly configured Spark master: %s", master_url)
     elif env == "local" and not conf.contains("spark.master"):
         conf.setMaster("local[*]")
-        logger.info("No SPARK_MASTER_URL or spark-submit master; defaulting local mode to local[*].")
+        logger.info("No SPARK_MASTER_URL or spark-submit master; defaulting to local[*].")
     else:
         logger.info("No SPARK_MASTER_URL override. Using spark-submit/default master.")
 
@@ -115,11 +112,13 @@ def get_spark_session(
     conf.set("spark.sql.catalog.nessie.table-default.write.parquet.compression-level", "7")
 
     # S3A FileSystem for standard Spark S3 access (streaming WAL checkpoints)
+    s3a_ssl_enabled = "true" if cfg.s3_endpoint.lower().startswith("https://") else "false"
     conf.set("spark.hadoop.fs.s3a.endpoint", cfg.s3_endpoint)
+    conf.set("spark.hadoop.fs.s3a.endpoint.region", cfg.aws_region)
     conf.set("spark.hadoop.fs.s3a.access.key", cfg.aws_access_key_id)
     conf.set("spark.hadoop.fs.s3a.secret.key", cfg.aws_secret_access_key)
     conf.set("spark.hadoop.fs.s3a.path.style.access", "true")
-    conf.set("spark.hadoop.fs.s3a.connection.ssl.enabled", "false")
+    conf.set("spark.hadoop.fs.s3a.connection.ssl.enabled", s3a_ssl_enabled)
     conf.set("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
 
     # ── User-supplied Overrides ───────────────────────────────────────────────

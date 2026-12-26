@@ -33,8 +33,11 @@ from pathlib import Path
 
 import trino
 from confluent_kafka import Consumer, TopicPartition
+from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env", override=False)
+
 OUTPUT_DIR = PROJECT_ROOT / "tests" / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -89,7 +92,7 @@ def get_kafka_total_offsets(topics=("sales_events", "inventory_events")) -> dict
 # ==============================================================================
 def run_performance_test(duration_sec: int = 15, workers: int = 2) -> dict:
     print("\n" + "=" * 75)
-    print("  TEST 1: PERFORMANCE & THROUGHPUT BENCHMARK (Generator -> Kafka)")
+    print("  TEST 1: PERFORMANCE & THROUGHPUT BENCHMARK (Generator -> Redpanda)")
     print("=" * 75)
 
     pre_offsets = get_kafka_total_offsets()

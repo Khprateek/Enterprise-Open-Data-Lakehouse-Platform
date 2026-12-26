@@ -53,7 +53,6 @@ credentials/
 data/
 spark-warehouse/
 spark-events/
-.localstack/
 
 # Spark streaming checkpoints, ivy caches & Windows winutils binaries
 **/checkpoints/
@@ -82,12 +81,7 @@ logs/
 hs_err_pid*.log
 *.err
 *.out
-
-# Power BI local model caches & backups (track only .pbit / .pdf in assets/)
 *.tmp
-*.pbit.bak
-*.pbix.bak
-*.pbix
 
 # Operating system artifacts
 .DS_Store

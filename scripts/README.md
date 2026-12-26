@@ -36,7 +36,7 @@ Scripts are provided in cross-platform formats:
   python scripts/kafka_data_generator.py --workers 2 --max-events 50000
   ```
 
-- **`run_iceberg_stream.cmd`** / **`run_iceberg_stream.sh`**: Submits PySpark Structured Streaming ingestion (`04_iceberg_stream.py`) to the containerized Spark cluster, streaming Kafka topics into Iceberg ACID tables via Project Nessie and LocalStack S3.
+- **`run_iceberg_stream.cmd`** / **`run_iceberg_stream.sh`**: Submits PySpark Structured Streaming ingestion (`04_iceberg_stream.py`) to the containerized Spark cluster, streaming Redpanda topics into Iceberg ACID tables via Project Nessie and SeaweedFS S3 (or Cloudflare R2).
   ```bash
   # Windows
   .\scripts\run_iceberg_stream.cmd

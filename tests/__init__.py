@@ -1,3 +1,3 @@
 """
-Test suite package for Enterprise Supply Chain & Inventory Optimization Hub.
+Test suite package for Enterprise Open Data Lakehouse Platform.
 """

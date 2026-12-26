@@ -7,7 +7,7 @@
 PYTHON := python
 DOCKER_COMPOSE := docker compose
 
-.PHONY: help install up down restart status logs ps \
+.PHONY: help up down down-v restart status logs ps verify trino-cli \
         generator generator-throttled generator-dlq-test \
         stream silver-transform transform maintenance \
         test benchmark lint format clean
@@ -19,15 +19,14 @@ help: ## Show this help message
 
 # ── Infrastructure & Containers ──────────────────────────────────────────────
 
-up: ## Start all Lakehouse Docker services (Kafka, Spark, Nessie, LocalStack S3, Trino)
+up: ## Start all Lakehouse Docker services (Redpanda, Spark, Nessie, SeaweedFS S3, Trino)
 	$(DOCKER_COMPOSE) up -d
 
 down: ## Stop all Lakehouse Docker services
 	$(DOCKER_COMPOSE) down
 
-down-v: ## Tear down containers and wipe all local storage volumes & checkpoints
+down-v: ## Tear down containers and wipe all Docker storage volumes (warehouse, checkpoints, Nessie, Redpanda)
 	$(DOCKER_COMPOSE) down -v
-	rm -rf pyspark_jobs/streaming/checkpoints
 
 restart: down up ## Restart all Lakehouse Docker containers
 
@@ -36,6 +35,9 @@ status: ## Show running container health and status
 
 logs: ## Tail container logs (usage: make logs c=spark-master)
 	$(DOCKER_COMPOSE) logs -f $(c)
+
+verify: ## Run pre-flight PySpark and Lakehouse service connectivity checks
+	$(PYTHON) pyspark_jobs/verify_setup.py
 
 # ── Pipeline Execution ───────────────────────────────────────────────────────
 
@@ -54,6 +56,8 @@ stream: ## Launch the PySpark Structured Streaming Kafka -> Iceberg job
 		--driver-memory 2g \
 		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
 		--conf spark.sql.shuffle.partitions=8 \
+		--conf spark.executor.heartbeatInterval=60s \
+		--conf spark.network.timeout=300s \
 		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/streaming/04_iceberg_stream.py
 
@@ -63,6 +67,8 @@ silver-transform: ## Run idempotent Bronze -> Silver + DLQ backfill transform
 		--driver-memory 1g \
 		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
 		--conf spark.sql.shuffle.partitions=8 \
+		--conf spark.executor.heartbeatInterval=60s \
+		--conf spark.network.timeout=300s \
 		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/streaming/06_iceberg_transform.py
 
@@ -72,7 +78,8 @@ transform: ## Run batch deduplication and Gold mart materialization
 		--driver-memory 1g \
 		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
 		--conf spark.sql.shuffle.partitions=8 \
-		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
+		--driver-java-options "-XX:TieredStopAtLevel=1" \
+		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/complex_transforms/05_iceberg_transforms.py
 
 maintenance: ## Run guarded snapshot expiration, 3-day orphan cleanup, compaction, and manifest rewrites
@@ -81,6 +88,9 @@ maintenance: ## Run guarded snapshot expiration, 3-day orphan cleanup, compactio
 		--driver-memory 1g \
 		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
 		--conf spark.sql.shuffle.partitions=8 \
+		--driver-java-options "-XX:TieredStopAtLevel=1" \
+		--conf spark.executor.heartbeatInterval=60s \
+		--conf spark.network.timeout=300s \
 		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/streaming/06_iceberg_maintenance.py
 

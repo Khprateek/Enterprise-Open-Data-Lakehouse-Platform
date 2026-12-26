@@ -69,7 +69,7 @@ def main() -> None:
         return
 
     print("=" * 65)
-    print("  WinUtils Setup — Enterprise Supply Chain Hub (Windows)")
+    print("  WinUtils Setup — Enterprise Open Data Lakehouse Platform (Windows)")
     print("=" * 65)
     print()
 

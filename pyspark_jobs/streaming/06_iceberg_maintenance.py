@@ -10,7 +10,11 @@ _JOB_ROOT = Path(__file__).resolve().parent.parent
 if str(_JOB_ROOT) not in sys.path:
     sys.path.insert(0, str(_JOB_ROOT))
 
-from utils.pyspark_env_config import get_lakehouse_config, resolve_spark_env  # noqa: E402
+from utils.pyspark_env_config import (  # noqa: E402
+    get_lakehouse_config,
+    load_project_env,
+    resolve_spark_env,
+)
 from utils.spark_session import get_spark_session  # noqa: E402
 
 MAINTENANCE_TABLES = [
@@ -238,6 +242,7 @@ def run_maintenance(
 
 def main() -> None:
     print("🚀 Starting Iceberg Maintenance Job...")
+    load_project_env()
     env = resolve_spark_env()
     env_cfg = get_lakehouse_config(env=env)
     maint_cfg = MaintenanceConfig.from_env()

@@ -8,14 +8,13 @@ Run this to verify that:
   2. The SparkSession factory works in local mode.
   3. Basic Spark operations (DataFrame creation, SQL, Parquet write) work.
   4. Windows winutils / HADOOP_HOME is properly configured.
-  5. Lakehouse services (Kafka, Nessie, S3, Trino) are reachable.
+  5. Lakehouse services (Redpanda, Nessie, SeaweedFS S3, Trino) are reachable.
 
 Usage (PowerShell):
     python pyspark_jobs/verify_setup.py
 """
 
 import os
-import platform
 import socket
 import sys
 import tempfile
@@ -23,6 +22,11 @@ import tempfile
 # Make sure we import from the project root
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
+
+from pyspark_jobs.utils.pyspark_env_config import (  # noqa: E402
+    configure_windows_spark_env,
+    load_project_env,
+)
 
 PASS = "[PASS]"
 FAIL = "[FAIL]"
@@ -47,28 +51,10 @@ def section(title: str) -> None:
     print(f"\n-- {title} {'-' * (65 - len(title))}")
 
 
-# ── Windows winutils / HADOOP_HOME ──────────────────────────────────────────
-if platform.system() == "Windows" and not os.environ.get("HADOOP_HOME"):
-    winutils_dir = os.path.normpath(
-        os.path.join(PROJECT_ROOT, "conf", "spark", "winutils", "hadoop-3.3.6")
-    )
-    if os.path.isdir(winutils_dir):
-        os.environ["HADOOP_HOME"] = winutils_dir
-        print(f"  {INFO} Auto-set HADOOP_HOME = {winutils_dir}")
-
-_python_exe = sys.executable
-if platform.system() == "Windows" and " " in _python_exe:
-    try:
-        import ctypes
-        buf = ctypes.create_unicode_buffer(512)
-        if ctypes.windll.kernel32.GetShortPathNameW(_python_exe, buf, 512):
-            if buf.value and os.path.exists(buf.value):
-                _python_exe = buf.value
-    except Exception:
-        pass
-
-os.environ["PYSPARK_PYTHON"] = _python_exe
-os.environ["PYSPARK_DRIVER_PYTHON"] = _python_exe
+load_project_env()
+_hadoop_home = configure_windows_spark_env(set_python=True)
+if _hadoop_home:
+    print(f"  {INFO} HADOOP_HOME = {_hadoop_home}")
 
 
 # ===========================================================================
@@ -201,15 +187,16 @@ def check_port(host: str, port: int) -> bool:
     s.settimeout(1.5)
     try:
         s.connect((host, port))
-        s.close()
         return True
     except Exception:
         return False
+    finally:
+        s.close()
 
 
 services = [
-    ("Kafka Broker", "localhost", 29092),
-    ("LocalStack S3", "localhost", 4566),
+    ("Redpanda Broker (Kafka API)", "localhost", 29092),
+    ("SeaweedFS S3 Gateway", "localhost", 8333),
     ("Project Nessie Catalog", "localhost", 19120),
     ("Trino SQL Engine", "localhost", 8080),
 ]
@@ -219,7 +206,7 @@ for svc_name, host, port in services:
     if is_up:
         print(f"  {PASS} {svc_name} reachable at {host}:{port}")
     else:
-        print(f"  {WARN} {svc_name} offline at {host}:{port} (Start via: docker-compose up -d)")
+        print(f"  {WARN} {svc_name} offline at {host}:{port} (Start via: docker compose up -d)")
 
 
 # ===========================================================================

@@ -229,7 +229,6 @@ def load_normalized_events(
         return incr_df, full_df
 
     schema = get_raw_schema(domain)
-    error_expr = validation_error_expr(domain)
     valid_cols = [
         *silver_projection_columns(domain, struct_alias="d"),
         col("ingested_at").alias("processing_ts"),
@@ -241,55 +240,22 @@ def load_normalized_events(
             col("ingested_at") >= lit(watermark - timedelta(minutes=lookback_minutes))
         )
 
-    classified = (
-        raw_incr.select(
-            "kafka_key",
-            "raw_payload",
-            "topic",
-            "partition",
-            "offset",
-            "kafka_timestamp",
-            "ingested_at",
-            from_json(
-                col("raw_payload"),
-                schema,
-                {"columnNameOfCorruptRecord": "_corrupt_record", "mode": "PERMISSIVE"},
-            ).alias("d"),
-        )
-        .withColumn("error_reason", error_expr)
-        .persist(StorageLevel.MEMORY_AND_DISK)
+    classified = parse_and_classify_raw_df(raw_incr, domain, schema=schema).persist(
+        StorageLevel.MEMORY_AND_DISK
     )
 
     dlq_df = classified.filter(col("error_reason").isNotNull())
     if not dlq_df.isEmpty():
         dlq_table = ensure_dlq_table(spark, domain)
-        dlq_df.select(
-            "kafka_key",
-            "raw_payload",
-            "error_reason",
-            "topic",
-            "partition",
-            "offset",
-            "kafka_timestamp",
-            "ingested_at",
-            current_timestamp().alias("quarantined_at"),
-        ).writeTo(dlq_table).append()
+        project_dlq_output(dlq_df).writeTo(dlq_table).append()
         print(f"🚨 Quarantined invalid Bronze {domain} records to {dlq_table}.")
 
     incr_df = classified.filter(col("error_reason").isNull()).select(*valid_cols)
     classified.unpersist()
 
     full_valid_df = (
-        spark.table(source_table)
-        .select(
-            from_json(
-                col("raw_payload"),
-                schema,
-                {"columnNameOfCorruptRecord": "_corrupt_record", "mode": "PERMISSIVE"},
-            ).alias("d"),
-            col("ingested_at"),
-        )
-        .filter(error_expr.isNull())
+        parse_and_classify_raw_df(spark.table(source_table), domain, schema=schema)
+        .filter(col("error_reason").isNull())
         .select(*valid_cols)
     )
     return incr_df, full_valid_df

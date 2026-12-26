@@ -34,7 +34,11 @@ from pyspark_jobs.complex_transforms.schemas import (  # noqa: E402
     SALES_SILVER_SCHEMA,
     get_payload_fields,
 )
-from pyspark_jobs.utils.pyspark_env_config import get_lakehouse_config  # noqa: E402
+from pyspark_jobs.utils.pyspark_env_config import (  # noqa: E402
+    configure_windows_spark_env,
+    get_lakehouse_config,
+    load_project_env,
+)
 
 EXPECTED_RAW_SALES_FIELDS = [
     ("event_id", "string"),
@@ -75,6 +79,7 @@ def _schema_signature(schema) -> list[tuple[str, str]]:
 
 
 def _build_local_spark(warehouse_dir: str) -> SparkSession:
+    configure_windows_spark_env(set_python=True)
     return (
         SparkSession.builder.master("local[1]")
         .appName("lakehouse-dataset-validation")
@@ -444,6 +449,7 @@ def run_validation(mode: str = "synthetic", data_dir: str | None = None) -> bool
 
 
 def main() -> int:
+    load_project_env()
     parser = argparse.ArgumentParser(description="Validate Lakehouse schemas and data quality")
     parser.add_argument(
         "--mode",

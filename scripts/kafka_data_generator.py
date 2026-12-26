@@ -7,11 +7,16 @@ import signal
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from confluent_kafka import Producer
+from dotenv import load_dotenv
 
-# Kafka configuration
-KAFKA_BROKER = os.environ.get('KAFKA_BOOTSTRAP_SERVERS', 'localhost:29092')
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env", override=False)
+
+# Redpanda / Kafka API configuration
+KAFKA_BROKER = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "localhost:29092")
 
 # Pre-generate templates to bypass Faker CPU bottleneck during high-throughput stress tests
 GENERATOR_SEED = int(os.environ.get("GENERATOR_SEED", "42"))
@@ -60,7 +65,7 @@ def worker_produce(worker_id, target_rate_per_worker=0, max_events=0, poison_rat
 
     running = True
 
-    def _handle_shutdown(sig, frame):
+    def _handle_shutdown(_sig, _frame):
         nonlocal running
         running = False
 
@@ -164,8 +169,8 @@ def worker_produce(worker_id, target_rate_per_worker=0, max_events=0, poison_rat
 
 
 def main():
-    parser = argparse.ArgumentParser(description="High-Throughput Kafka Telemetry Producer")
-    parser.add_argument("--workers", type=int, default=2, help="Number of worker processes (default: 2 for ~30K ev/s)")
+    parser = argparse.ArgumentParser(description="High-Throughput Redpanda (Kafka API) Telemetry Producer")
+    parser.add_argument("--workers", type=int, default=2, help="Number of worker processes (default: 2)")
     parser.add_argument("--rate", type=int, default=0, help="Optional target rate limit in events/sec (0 = normal high-throughput)")
     parser.add_argument("--max-events", type=int, default=0, help="Optional max events per worker before exiting (0 = infinite)")
     parser.add_argument("--poison-rate", type=float, default=0.0, help="Fraction of bad events to inject for DLQ testing (e.g. 0.02)")
@@ -174,7 +179,7 @@ def main():
     num_workers = max(1, args.workers)
     rate_per_worker = (args.rate // num_workers) if args.rate > 0 else 0
 
-    print("Starting High-Throughput Continuous Kafka Generator...")
+    print(f"Starting High-Throughput Continuous Telemetry Generator ({KAFKA_BROKER})...")
     print("Target: Continuous stream to topics 'inventory_events' and 'sales_events'")
     print(f"Spawning {num_workers} worker processes (Buffer: 100K msgs, Batch: 1000, Linger: 5ms, Compression: LZ4)...")
 

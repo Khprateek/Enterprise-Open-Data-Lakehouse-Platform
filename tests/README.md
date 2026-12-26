@@ -17,7 +17,7 @@ This directory contains automated test suites, engineering benchmarks, quality a
   python tests/validate_dataset.py --mode synthetic
   ```
 
-- **`verify_setup.py` (in `pyspark_jobs/`)**: Comprehensive pre-flight verification script checking PySpark, local DataFrame engines, Windows winutils, and connectivity to Lakehouse services (Kafka, Nessie, LocalStack S3, Trino).
+- **`verify_setup.py` (in `pyspark_jobs/`)**: Comprehensive pre-flight verification script checking PySpark, local DataFrame engines, Windows winutils, and connectivity to Lakehouse services (Redpanda, Nessie, SeaweedFS S3, Trino).
   ```powershell
   python pyspark_jobs/verify_setup.py
   ```

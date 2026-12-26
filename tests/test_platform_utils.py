@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from pyspark_jobs.utils import spark_session
 from pyspark_jobs.utils.logging_utils import configure_logging, get_logger
-from pyspark_jobs.utils.pyspark_env_config import get_lakehouse_config
+from pyspark_jobs.utils.pyspark_env_config import get_lakehouse_config, load_project_env
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -42,6 +42,20 @@ class RunnerScriptsTests(unittest.TestCase):
             sh_text = sh_path.read_text(encoding="utf-8")
             self.assertNotIn("docker exec -it", sh_text)
 
+        # Verify Airflow DAG includes hadoop-aws / aws-java-sdk-bundle for S3A checkpoints
+        dag_src = (
+            PROJECT_ROOT / "orchestration" / "airflow" / "dags" / "dag_supply_chain_lakehouse.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("org.apache.hadoop:hadoop-aws:3.3.4", dag_src)
+        self.assertNotIn("localstack", dag_src.lower())
+
+    def test_load_project_env_respects_existing_env_vars(self):
+        with patch.dict(os.environ, {"S3_ENDPOINT": "https://override.example.com"}, clear=True):
+            fake_env = PROJECT_ROOT / ".env.example"
+            self.assertTrue(load_project_env(fake_env))
+            self.assertEqual(os.environ["S3_ENDPOINT"], "https://override.example.com")
+            self.assertEqual(os.environ["KAFKA_SALES_TOPIC"], "sales_events")
+
     def test_streaming_and_maintenance_jobs_use_shared_factory_and_s3fileio(self):
         for rel in (
             "pyspark_jobs/streaming/04_iceberg_stream.py",
@@ -69,7 +83,7 @@ class UtilsTests(unittest.TestCase):
         env_vars = {
             "SPARK_ENV": "cluster",
             "NESSIE_URI": "http://nessie:19120/api/v1",
-            "S3_ENDPOINT": "http://s3:4566",
+            "S3_ENDPOINT": "http://s3:8333",
             "TRINO_PORT": "18080",
             "SPARK_SHUFFLE_PARTITIONS": "16",
         }
@@ -78,7 +92,7 @@ class UtilsTests(unittest.TestCase):
 
         self.assertEqual(cfg.env, "cluster")
         self.assertEqual(cfg.nessie_uri, "http://nessie:19120/api/v1")
-        self.assertEqual(cfg.s3_endpoint, "http://s3:4566")
+        self.assertEqual(cfg.s3_endpoint, "http://s3:8333")
         self.assertEqual(cfg.trino_port, 18080)
         self.assertEqual(cfg.spark_shuffle_partitions, 16)
 
@@ -112,10 +126,40 @@ class UtilsTests(unittest.TestCase):
         set_calls = dict(call.args for call in mock_conf.set.call_args_list)
         self.assertNotIn("spark.sql.shuffle.partitions", set_calls)
         self.assertEqual(set_calls["spark.sql.catalog.nessie.uri"], "http://nessie:19120/api/v1")
-        self.assertEqual(set_calls["spark.sql.catalog.nessie.s3.endpoint"], "http://s3:4566")
+        self.assertEqual(set_calls["spark.sql.catalog.nessie.s3.endpoint"], "http://s3:8333")
+        self.assertEqual(set_calls["spark.hadoop.fs.s3a.connection.ssl.enabled"], "false")
         self.assertEqual(
             set_calls["spark.sql.catalog.nessie.io-impl"], "org.apache.iceberg.aws.s3.S3FileIO"
         )
+
+    def test_get_spark_session_enables_tls_and_auto_region_for_cloudflare_r2(self):
+        mock_conf = MagicMock()
+        mock_conf.contains.return_value = False
+        mock_builder = MagicMock()
+        mock_builder.config.return_value = mock_builder
+
+        r2_env = {
+            "S3_ENDPOINT": "https://abc123.r2.cloudflarestorage.com",
+            "AWS_REGION": "auto",
+            "AWS_ACCESS_KEY_ID": "r2-key",
+            "AWS_SECRET_ACCESS_KEY": "r2-secret",
+        }
+        with (
+            patch.dict(os.environ, r2_env, clear=True),
+            patch("pyspark_jobs.utils.spark_session.SparkConf", return_value=mock_conf),
+            patch("pyspark_jobs.utils.spark_session.SparkSession.builder", mock_builder),
+        ):
+            spark_session.get_spark_session(env="cluster", app_name="TestR2")
+
+        set_calls = dict(call.args for call in mock_conf.set.call_args_list)
+        self.assertEqual(
+            set_calls["spark.sql.catalog.nessie.s3.endpoint"],
+            "https://abc123.r2.cloudflarestorage.com",
+        )
+        self.assertEqual(set_calls["spark.sql.catalog.nessie.s3.region"], "auto")
+        self.assertEqual(set_calls["spark.hadoop.fs.s3a.endpoint.region"], "auto")
+        self.assertEqual(set_calls["spark.hadoop.fs.s3a.connection.ssl.enabled"], "true")
+        self.assertEqual(set_calls["spark.sql.catalog.nessie.s3.path-style-access"], "true")
 
     def test_get_spark_session_defaults_local_master_when_unset(self):
         mock_conf = MagicMock()
@@ -168,9 +212,11 @@ class IcebergMaintenanceTests(unittest.TestCase):
         self.assertEqual(cfg.snapshot_retain_last, 10)
         self.assertEqual(cfg.orphan_retention_hours, 72)
 
-        with patch.dict(os.environ, {"ORPHAN_RETENTION_HOURS": "6"}, clear=True):
-            with self.assertRaises(ValueError):
-                self.maint.MaintenanceConfig.from_env()
+        with (
+            patch.dict(os.environ, {"ORPHAN_RETENTION_HOURS": "6"}, clear=True),
+            self.assertRaises(ValueError),
+        ):
+            self.maint.MaintenanceConfig.from_env()
 
     def test_build_maintenance_statements_safe_order_and_3day_buffer(self):
         now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
