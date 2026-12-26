@@ -9,7 +9,7 @@
 [![Spark](https://img.shields.io/badge/Apache_Spark-3.5-E25A1C?logo=apache-spark&logoColor=white)](https://spark.apache.org/)
 [![Iceberg](https://img.shields.io/badge/Apache_Iceberg-v2_ACID-008282?logo=apache&logoColor=white)](https://iceberg.apache.org/)
 [![Nessie](https://img.shields.io/badge/Project_Nessie-Git_Catalog-336699?logo=git&logoColor=white)](https://projectnessie.org/)
-[![MinIO/S3](https://img.shields.io/badge/MinIO_/_S3-Object_Storage-C72C48?logo=amazon-s3&logoColor=white)](https://min.io/)
+[![LocalStack S3](https://img.shields.io/badge/LocalStack_/_S3-Object_Storage-FF9900?logo=amazon-s3&logoColor=white)](https://docs.localstack.cloud/user-guide/aws/s3/)
 [![Trino](https://img.shields.io/badge/Trino-Distributed_SQL-DD00A1?logo=trino&logoColor=white)](https://trino.io/)
 [![Code Style: Black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
 [![Linter: Ruff](https://img.shields.io/badge/Linter-Ruff-orange.svg)](https://github.com/astral-sh/ruff)
@@ -25,10 +25,10 @@
 The **Enterprise Open Data Lakehouse Platform** is a distributed, vendor-neutral data streaming and lakehouse architecture built for omnichannel supply chain operations. 
 
 By combining **Apache Kafka**, **PySpark Structured Streaming**, **Apache Iceberg v2**, **Project Nessie**, and **Trino**, the platform achieves:
-* **Zero Vendor Lock-in**: Full architectural decoupling of Storage (S3/MinIO), Table Metadata (Iceberg), Catalog (Nessie), and Compute (PySpark & Trino).
+* **Zero Vendor Lock-in**: Full architectural decoupling of Storage (LocalStack S3 / S3-compatible object storage), Table Metadata (Iceberg), Catalog (Nessie), and Compute (PySpark & Trino).
 * **ACID Transactions on Object Storage**: Snapshot isolation, concurrent micro-batch appends, and schema evolution directly on cloud object storage.
 * **Git-like Catalog Operations**: Zero-copy branching, atomic tagging, and instant catalog rollbacks powered by Project Nessie.
-* **Automated Lakehouse Maintenance**: Ingestion-aware bin-packing file compaction (`rewrite_data_files`), snapshot expiration, and manifest tree pruning.
+* **Automated Lakehouse Maintenance**: Guarded snapshot expiration, 3-day orphan file cleanup, bin-packing file compaction (`rewrite_data_files`), and manifest tree pruning.
 * **Sub-Second OLAP Serving**: Columnar partition pruning and min/max statistics evaluation unlocking interactive queries across millions of records.
 
 ---
@@ -51,13 +51,13 @@ flowchart TD
     end
 
     subgraph S3["3. Lakehouse Storage & Catalog Tier"]
-        SPARK -->|"S3FileIO / Parquet"| S3_RAW[("MinIO / S3 Object Storage<br/>iceberg.sales / iceberg.inventory")]
+        SPARK -->|"S3FileIO / Parquet"| S3_RAW[("LocalStack S3 / Object Storage<br/>iceberg.sales / iceberg.inventory")]
         NESSIE["Project Nessie Catalog<br/>Git-like Commit Log · Branch: main"] -.->|"Metadata & Atomic Commits"| S3_RAW
     end
 
     subgraph S4["4. Batch Enrichment & Table Maintenance"]
         SPARK_TRANS["PySpark Transformation Engine<br/>Windowed Deduplication · MERGE INTO"] -->|"Gold Marts"| S3_GOLD[("marts.fact_sales_summary")]
-        SPARK_MAINT["Table Maintenance Worker<br/>rewrite_data_files Compaction · Expire Snapshots"] -->|"Optimizes Files"| S3_RAW
+        SPARK_MAINT["Table Maintenance Worker<br/>Expire Snapshots · Orphan Cleanup · Compaction · Manifest Rewrites"] -->|"Optimizes Files"| S3_RAW
         SPARK_MAINT -->|"Optimizes Files"| S3_GOLD
     end
 
@@ -73,10 +73,10 @@ flowchart TD
 
 * **High-Throughput Streaming Ingestion**: Multi-worker telemetry producer streaming sales and inventory transactions across 16 Kafka partitions with zero packet drop.
 * **Fault-Tolerant Micro-Batch Processing**: PySpark Structured Streaming with dynamic backpressure (`maxOffsetsPerTrigger=50,000`) and S3-persisted write-ahead logs providing end-to-end idempotent processing.
-* **Enterprise Open Lakehouse Storage**: Iceberg v2 ACID tables utilizing native `S3FileIO` and ZSTD-compressed Parquet storage on S3/MinIO, completely eliminating cloud object listing overhead.
+* **Enterprise Open Lakehouse Storage**: Iceberg v2 ACID tables utilizing native `S3FileIO` and ZSTD-compressed Parquet storage on LocalStack S3 / S3-compatible object storage, completely eliminating cloud object listing overhead.
 * **Versioned Catalog with Project Nessie**: Transactional Git-like catalog branching (`main`), enabling snapshot isolation, zero-copy rollbacks, and concurrent atomic commits.
 * **Distributed Batch & Deduplication**: Windowed event deduplication (`ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY timestamp DESC)`) and partition-pruned `MERGE INTO` operations eradicating driver OOMs and executor shuffle spills.
-* **Automated Table Maintenance**: Bin-packing compaction (`rewrite_data_files`) reducing streaming small-file fragmentation by over 80% and enforcing snapshot retention to 10 versions.
+* **Automated Table Maintenance**: Guarded Nessie-safe snapshot expiration (24h retention + minimum 10 snapshots), 3-day orphan file removal (`remove_orphan_files`), 128 MB bin-packing compaction (`rewrite_data_files`) reducing small-file fragmentation by over 80%, and manifest rewrites (`rewrite_manifests`).
 
 ---
 
@@ -101,8 +101,8 @@ flowchart TD
 │   │   └── 05_iceberg_transforms.py    # Batch Gold mart builder
 │   ├── streaming/                      # Real-time structured streaming jobs
 │   │   ├── 04_iceberg_stream.py        # Kafka to Iceberg v2 ingestion stream
-│   │   ├── 06_iceberg_transform.py     # Continuous stream deduplication & merge
-│   │   └── 06_iceberg_maintenance.py   # Compaction & snapshot cleanup worker
+│   │   ├── 06_iceberg_transform.py     # Incremental Bronze -> Silver & DLQ backfill (availableNow)
+│   │   └── 06_iceberg_maintenance.py   # Guarded GC, orphan cleanup, compaction & manifest rewrites
 │   ├── utils/                          # Shared Lakehouse utilities
 │   │   ├── spark_session.py            # Centralized SparkSession factory (Iceberg + Nessie)
 │   │   ├── pyspark_env_config.py       # Lakehouse environment configuration
@@ -121,7 +121,7 @@ flowchart TD
 │   └── trino_lakehouse_queries.sql     # Trino analytical, metadata, and time-travel SQL
 ├── tests/                              # Automated verification & limit testing suite
 │   ├── benchmark_suite.py              # Performance, Stress, Capacity, Scalability & Resilience tests
-│   ├── validate_dataset.py             # Data quality & schema assertion suite
+│   ├── validate_dataset.py             # Lakehouse schema contract & data quality validation suite
 │   └── README.md                       # Test catalog & execution instructions
 ├── .editorconfig                       # Consistent multi-editor formatting rules
 ├── .env.example                        # Environment variables template
@@ -182,6 +182,23 @@ make up
 docker compose up -d
 ```
 *Verify containers are running via `docker ps`.*
+
+### Persistent Docker Data
+
+Compose stores LocalStack S3 state (`gresau/localstack-persist:3.5` with `PERSIST_S3=1`),
+Nessie's PostgreSQL catalog (`JDBC2`), and Kafka/ZooKeeper data in named Docker volumes
+(keeping POSIX filesystem permissions intact on Windows). The S3 init hook creates the
+`warehouse` and `checkpoints` buckets idempotently when missing, and Spark streaming
+checkpoints are written directly to `s3a://checkpoints` alongside `s3://warehouse`.
+
+To prevent runaway disk usage, Kafka retention is bounded (`KAFKA_LOG_RETENTION_HOURS=2`,
+`KAFKA_LOG_RETENTION_BYTES=268435456`) and container logs are rotated (`10m` × `3` files).
+On Windows, point **Docker Desktop → Settings → Resources → Advanced → Disk image location**
+to your `D:` drive so named Docker volumes do not fill `C:`.
+
+`docker compose down` preserves all named volumes (`warehouse`, `checkpoints`, Nessie catalog,
+and Kafka offsets stay in sync). `docker compose down -v` (or `make down-v`) removes all named
+volumes and resets the platform cleanly from scratch.
 
 ### 4. Run the Streaming & Transformation Pipelines
 Start the telemetry generator, streaming ingestion, and batch/maintenance jobs via `make` or the scripts in `scripts/`:

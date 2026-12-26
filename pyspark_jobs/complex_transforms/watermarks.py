@@ -4,6 +4,8 @@ from datetime import datetime
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col
 
+from .normalization import DEFAULT_ICEBERG_TBLPROPERTIES
+
 LOOKBACK_MINUTES = int(os.getenv("MART_WATERMARK_LOOKBACK_MINUTES", "15"))
 
 
@@ -13,15 +15,14 @@ def ensure_marts_namespace_and_watermarks(
     spark.sql("CREATE NAMESPACE IF NOT EXISTS nessie.marts")
 
     spark.sql(
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS nessie.marts._pipeline_watermarks (
             pipeline_name STRING,
             last_watermark TIMESTAMP,
             updated_at TIMESTAMP
         ) USING iceberg
         TBLPROPERTIES (
-            'write.parquet.compression-codec' = 'zstd',
-            'write.parquet.compression-level' = '7'
+            {DEFAULT_ICEBERG_TBLPROPERTIES}
         )
         """
     )

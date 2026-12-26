@@ -1,4 +1,3 @@
-import os
 import sys
 from pathlib import Path
 
@@ -13,17 +12,13 @@ from complex_transforms.marts.inventory_health import (  # noqa: E402
 from complex_transforms.marts.sales_summary import (  # noqa: E402
     run_sales_transforms,
 )
+from utils.pyspark_env_config import resolve_spark_env  # noqa: E402
 from utils.spark_session import get_spark_session  # noqa: E402
 
 
 def main() -> None:
-    env = os.getenv(
-        "SPARK_ENV",
-        "cluster" if os.path.exists("/.dockerenv") else "local",
-    )
-
     spark = get_spark_session(
-        env=env,
+        env=resolve_spark_env(),
         app_name="Iceberg-Batch-Transform",
     )
     try:

@@ -21,18 +21,18 @@ Usage (Run when ready to execute benchmarks):
 """
 
 import argparse
-from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
 import statistics
 import subprocess
 import sys
 import time
 import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 
-from confluent_kafka import Consumer, TopicPartition
 import trino
+from confluent_kafka import Consumer, TopicPartition
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = PROJECT_ROOT / "tests" / "output"
@@ -309,7 +309,7 @@ def run_scalability_test(run_compaction: bool = False) -> dict:
             ORDER BY total_revenue DESC
             LIMIT 10
         """
-        for i in range(5):
+        for _ in range(5):
             t_start = time.perf_counter()
             cur.execute(query)
             _ = cur.fetchall()

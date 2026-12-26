@@ -11,8 +11,8 @@ pyyaml>=6.0.0
 confluent-kafka>=2.3.0
 
 # ── Distributed Stream & Batch Processing (Apache Spark) ──────────────────
-# PySpark 3.5+ / 4.0.x — full Python 3.11 / 3.12 compatibility
-pyspark>=3.5.0
+# Pinned to 3.5.x to match Docker Spark 3.5.9 + iceberg-spark-runtime-3.5_2.12:1.5.0
+pyspark>=3.5.1,<3.6.0
 
 # ── Lakehouse Query Engine ────────────────────────────────────────────────
 trino>=0.328.0

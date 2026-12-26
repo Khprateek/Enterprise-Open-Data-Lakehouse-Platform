@@ -5,11 +5,19 @@ from unittest.mock import MagicMock
 
 import pytest
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import from_json
+from pyspark.sql.functions import col, from_json, lit
 
 from pyspark_jobs.complex_transforms import normalization
 from pyspark_jobs.complex_transforms.marts import inventory_health, sales_summary
-from pyspark_jobs.complex_transforms.schemas import INVENTORY_RAW_SCHEMA, SALES_RAW_SCHEMA
+from pyspark_jobs.complex_transforms.schemas import (
+    DLQ_TABLE_SCHEMA,
+    INVENTORY_RAW_SCHEMA,
+    INVENTORY_SILVER_SCHEMA,
+    SALES_RAW_SCHEMA,
+    SALES_SILVER_SCHEMA,
+    get_payload_fields,
+)
+from tests.validate_dataset import run_validation
 
 
 @pytest.mark.parametrize(
@@ -44,6 +52,13 @@ from pyspark_jobs.complex_transforms.schemas import INVENTORY_RAW_SCHEMA, SALES_
 def test_raw_schemas(schema, expected):
     assert [(field.name, field.dataType.simpleString()) for field in schema] == expected
     assert all(field.nullable for field in schema)
+
+
+def test_get_payload_fields_excludes_corrupt_record():
+    assert "_corrupt_record" not in [f.name for f in get_payload_fields("sales")]
+    assert "_corrupt_record" not in [f.name for f in get_payload_fields("inventory")]
+    with pytest.raises(ValueError):
+        get_payload_fields("unknown")
 
 
 @pytest.fixture(scope="module")
@@ -104,6 +119,74 @@ def test_validation_rules(local_spark, domain, schema, payloads, expected):
         .collect()
     )
     assert [row.reason for row in results] == expected
+
+
+def test_shared_silver_and_dlq_projection(local_spark):
+    raw_df = (
+        local_spark.createDataFrame(
+            [
+                (
+                    "k1",
+                    '{"event_id":"e1","timestamp":1760000000.0,"product_id":"p1","customer_id":"c1","revenue":15.5,"units_sold":2}',
+                    "sales_events",
+                    0,
+                    1,
+                ),
+                ("k2", "{broken", "sales_events", 0, 2),
+            ],
+            ["kafka_key", "raw_payload", "topic", "partition", "offset"],
+        )
+        .withColumn("partition", col("partition").cast("int"))
+        .withColumn("kafka_timestamp", lit("2026-10-09 00:00:00").cast("timestamp"))
+        .withColumn("ingested_at", lit("2026-10-09 00:00:05").cast("timestamp"))
+    )
+
+    classified = normalization.parse_and_classify_raw_df(raw_df, "sales", SALES_RAW_SCHEMA)
+    silver_df = normalization.project_silver_output(
+        classified.filter(col("error_reason").isNull()), "sales"
+    )
+    dlq_df = normalization.project_dlq_output(classified.filter(col("error_reason").isNotNull()))
+
+    assert [(f.name, f.dataType.simpleString()) for f in silver_df.schema] == [
+        (f.name, f.dataType.simpleString()) for f in SALES_SILVER_SCHEMA
+    ]
+    assert [(f.name, f.dataType.simpleString()) for f in dlq_df.schema] == [
+        (f.name, f.dataType.simpleString()) for f in DLQ_TABLE_SCHEMA
+    ]
+    assert silver_df.count() == 1
+    assert dlq_df.collect()[0]["error_reason"] == "MALFORMED_JSON"
+
+    inv_raw = (
+        local_spark.createDataFrame(
+            [
+                (
+                    "i1",
+                    '{"event_id":"e1","timestamp":1760000000.0,"product_id":"p1","warehouse_id":"w1","quantity_change":5,"event_type":"RECEIPT"}',
+                    "inventory_events",
+                    0,
+                    1,
+                )
+            ],
+            ["kafka_key", "raw_payload", "topic", "partition", "offset"],
+        )
+        .withColumn("partition", col("partition").cast("int"))
+        .withColumn("kafka_timestamp", lit("2026-10-09 00:00:00").cast("timestamp"))
+        .withColumn("ingested_at", lit("2026-10-09 00:00:05").cast("timestamp"))
+    )
+    inv_classified = normalization.parse_and_classify_raw_df(
+        inv_raw, "inventory", INVENTORY_RAW_SCHEMA
+    )
+    inv_silver = normalization.project_silver_output(
+        inv_classified.filter(col("error_reason").isNull()), "inventory"
+    )
+    assert [(f.name, f.dataType.simpleString()) for f in inv_silver.schema] == [
+        (f.name, f.dataType.simpleString()) for f in INVENTORY_SILVER_SCHEMA
+    ]
+
+
+def test_validate_dataset_synthetic(local_spark):
+    # Reuse local_spark guard semantics: runs full validation when RUN_LOCAL_SPARK_TESTS=1 + Java
+    assert run_validation(mode="synthetic") is True
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ on:
 
 jobs:
   lint-and-validate:
-    name: Code Quality & Syntax Validation
+    name: Code Quality, Spark Tests & Schema Validation
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -17,6 +17,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Set up Java 17 (LTS) for local Spark tests
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
@@ -32,26 +38,23 @@ jobs:
 
       - name: Lint with Ruff
         run: |
-          # Fail on syntax errors, undefined names, unused imports, or trailing whitespace
-          ruff check . --select=E9,F63,F7,F82,F401,W291,W293
-          # Report all other informational lints without failing build
-          ruff check . --exit-zero
+          ruff check .
 
       - name: Validate Python syntax in scripts & jobs
         run: |
           python -m compileall -q pyspark_jobs/ scripts/ tests/
 
-      - name: Run unit & platform tests
+      - name: Run unit, platform & local Spark tests
+        env:
+          RUN_LOCAL_SPARK_TESTS: "1"
         run: |
           pytest -v tests/
 
-      - name: Validate dataset schemas & tests
+      - name: Validate Lakehouse dataset schemas & end-to-end contracts
+        env:
+          RUN_LOCAL_SPARK_TESTS: "1"
         run: |
-          if [ -d "data/sample" ]; then
-            python tests/validate_dataset.py data/sample
-          else
-            python tests/validate_dataset.py
-          fi
+          python tests/validate_dataset.py --mode synthetic
 
   docker-compose-validate:
     name: Docker Topology Validation

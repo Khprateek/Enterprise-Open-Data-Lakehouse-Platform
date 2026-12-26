@@ -1,12 +1,13 @@
-import time
-import json
-import uuid
-import random
 import argparse
+import json
 import multiprocessing
 import os
+import random
 import signal
 import threading
+import time
+import uuid
+
 from confluent_kafka import Producer
 
 # Kafka configuration
@@ -44,6 +45,7 @@ def worker_produce(worker_id, target_rate_per_worker=0, max_events=0, poison_rat
     """
     producer = Producer({
         'bootstrap.servers': KAFKA_BROKER,
+        'enable.idempotence': True,
         'queue.buffering.max.messages': 100_000,
         'linger.ms': 5,
         'batch.num.messages': 1000,
@@ -172,8 +174,8 @@ def main():
     num_workers = max(1, args.workers)
     rate_per_worker = (args.rate // num_workers) if args.rate > 0 else 0
 
-    print(f"Starting High-Throughput Continuous Kafka Generator...")
-    print(f"Target: Continuous stream to topics 'inventory_events' and 'sales_events'")
+    print("Starting High-Throughput Continuous Kafka Generator...")
+    print("Target: Continuous stream to topics 'inventory_events' and 'sales_events'")
     print(f"Spawning {num_workers} worker processes (Buffer: 100K msgs, Batch: 1000, Linger: 5ms, Compression: LZ4)...")
 
     processes = []

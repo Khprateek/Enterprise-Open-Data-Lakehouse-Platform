@@ -1,7 +1,11 @@
-"""Unit and portability tests for configuration utilities and pipeline runner scripts."""
+"""Unit and portability tests for configuration utilities, maintenance GC, and runner scripts."""
 
+import importlib.util
+import io
+import json
 import os
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -10,6 +14,14 @@ from pyspark_jobs.utils.logging_utils import configure_logging, get_logger
 from pyspark_jobs.utils.pyspark_env_config import get_lakehouse_config
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_module(rel_path: str, mod_name: str):
+    spec = importlib.util.spec_from_file_location(mod_name, PROJECT_ROOT / rel_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(module)
+    return module
 
 
 class RunnerScriptsTests(unittest.TestCase):
@@ -29,6 +41,25 @@ class RunnerScriptsTests(unittest.TestCase):
             self.assertTrue(sh_path.is_file(), f"Missing {sh_path}")
             sh_text = sh_path.read_text(encoding="utf-8")
             self.assertNotIn("docker exec -it", sh_text)
+
+    def test_streaming_and_maintenance_jobs_use_shared_factory_and_s3fileio(self):
+        for rel in (
+            "pyspark_jobs/streaming/04_iceberg_stream.py",
+            "pyspark_jobs/streaming/06_iceberg_transform.py",
+            "pyspark_jobs/streaming/06_iceberg_maintenance.py",
+        ):
+            src = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("get_spark_session", src)
+            self.assertNotIn("SparkSession.builder", src)
+            self.assertNotIn("ResolvingFileIO", src)
+
+        for rel in (
+            "pyspark_jobs/streaming/04_iceberg_stream.py",
+            "pyspark_jobs/streaming/06_iceberg_transform.py",
+        ):
+            src = (PROJECT_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("complex_transforms.schemas", src)
+            self.assertIn("complex_transforms.normalization", src)
 
 
 class UtilsTests(unittest.TestCase):
@@ -82,6 +113,9 @@ class UtilsTests(unittest.TestCase):
         self.assertNotIn("spark.sql.shuffle.partitions", set_calls)
         self.assertEqual(set_calls["spark.sql.catalog.nessie.uri"], "http://nessie:19120/api/v1")
         self.assertEqual(set_calls["spark.sql.catalog.nessie.s3.endpoint"], "http://s3:4566")
+        self.assertEqual(
+            set_calls["spark.sql.catalog.nessie.io-impl"], "org.apache.iceberg.aws.s3.S3FileIO"
+        )
 
     def test_get_spark_session_defaults_local_master_when_unset(self):
         mock_conf = MagicMock()
@@ -116,6 +150,114 @@ class UtilsTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             spark_session.get_spark_session(env="staging")
+
+
+class IcebergMaintenanceTests(unittest.TestCase):
+    """Tests for guarded Nessie GC, 3-day orphan buffer, and safe maintenance order."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.maint = _load_module(
+            "pyspark_jobs/streaming/06_iceberg_maintenance.py", "iceberg_maintenance_mod"
+        )
+
+    def test_maintenance_config_defaults_and_safety_floor(self):
+        with patch.dict(os.environ, {}, clear=True):
+            cfg = self.maint.MaintenanceConfig.from_env()
+        self.assertEqual(cfg.snapshot_retention_hours, 24)
+        self.assertEqual(cfg.snapshot_retain_last, 10)
+        self.assertEqual(cfg.orphan_retention_hours, 72)
+
+        with patch.dict(os.environ, {"ORPHAN_RETENTION_HOURS": "6"}, clear=True):
+            with self.assertRaises(ValueError):
+                self.maint.MaintenanceConfig.from_env()
+
+    def test_build_maintenance_statements_safe_order_and_3day_buffer(self):
+        now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
+        cfg = self.maint.MaintenanceConfig()
+        stmts = self.maint.build_maintenance_statements(
+            "nessie.sales.raw_events", cfg=cfg, now_utc=now, run_gc=True
+        )
+        names = [name for name, _ in stmts]
+        self.assertEqual(
+            names,
+            ["expire_snapshots", "remove_orphan_files", "rewrite_data_files", "rewrite_manifests"],
+        )
+        self.assertIn("2026-12-25 12:00:00.000000", stmts[0][1])
+        self.assertIn("retain_last => 10", stmts[0][1])
+        self.assertIn("2026-12-23 12:00:00.000000", stmts[1][1])
+        self.assertIn("dry_run => false", stmts[1][1])
+
+    def test_nessie_branch_guard_blocks_gc_when_extra_refs_exist(self):
+        multi_ref_payload = json.dumps(
+            {"references": [{"name": "main", "type": "BRANCH"}, {"name": "wap_stage", "type": "BRANCH"}]}
+        ).encode("utf-8")
+
+        class _FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with patch("urllib.request.urlopen", return_value=_FakeResp(multi_ref_payload)):
+            safe, refs, _ = self.maint.check_nessie_single_branch_safe("http://nessie:19120/api/v1")
+        self.assertFalse(safe)
+        self.assertEqual(refs, ["main", "wap_stage"])
+
+        spark = MagicMock()
+        spark.catalog.tableExists.return_value = True
+        with patch.object(
+            self.maint,
+            "check_nessie_single_branch_safe",
+            return_value=(False, ["main", "wap_stage"], "multi-branch"),
+        ):
+            failed = self.maint.run_maintenance(
+                spark=spark,
+                cfg=self.maint.MaintenanceConfig(),
+                nessie_uri="http://nessie:19120/api/v1",
+                tables=["nessie.sales.raw_events"],
+            )
+        self.assertEqual(failed, [])
+        executed = [c.args[0] for c in spark.sql.call_args_list]
+        self.assertFalse(any("expire_snapshots" in s or "remove_orphan_files" in s for s in executed))
+        self.assertTrue(any("rewrite_data_files" in s for s in executed))
+        self.assertTrue(any("rewrite_manifests" in s for s in executed))
+
+    def test_run_maintenance_enables_gc_and_runs_all_steps_on_single_branch(self):
+        spark = MagicMock()
+        spark.catalog.tableExists.return_value = True
+
+        def fake_sql(query: str):
+            result = MagicMock()
+            if query.startswith("SHOW TBLPROPERTIES"):
+                result.collect.return_value = [{"key": "gc.enabled", "value": "false"}]
+            return result
+
+        spark.sql.side_effect = fake_sql
+
+        with patch.object(
+            self.maint,
+            "check_nessie_single_branch_safe",
+            return_value=(True, ["main"], "single branch"),
+        ):
+            failed = self.maint.run_maintenance(
+                spark=spark,
+                cfg=self.maint.MaintenanceConfig(),
+                nessie_uri="http://nessie:19120/api/v1",
+                tables=["nessie.sales.raw_events"],
+                now_utc=datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc),
+            )
+
+        self.assertEqual(failed, [])
+        executed = [c.args[0] for c in spark.sql.call_args_list]
+        self.assertTrue(any("ALTER TABLE nessie.sales.raw_events SET TBLPROPERTIES" in s for s in executed))
+        proc_calls = [s for s in executed if s.startswith("CALL nessie.system.")]
+        self.assertEqual(len(proc_calls), 4)
+        self.assertIn("expire_snapshots", proc_calls[0])
+        self.assertIn("remove_orphan_files", proc_calls[1])
+        self.assertIn("rewrite_data_files", proc_calls[2])
+        self.assertIn("rewrite_manifests", proc_calls[3])
 
 
 if __name__ == "__main__":

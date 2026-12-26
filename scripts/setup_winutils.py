@@ -25,9 +25,9 @@ Or set it permanently in Windows:
 """
 
 import os
+import platform
 import sys
 import urllib.request
-import platform
 
 # Force UTF-8 on Windows
 sys.stdout.reconfigure(encoding="utf-8")

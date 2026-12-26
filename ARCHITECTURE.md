@@ -23,13 +23,13 @@ flowchart TD
     end
 
     subgraph S3["3. Open Lakehouse Storage & Catalog Tier"]
-        SPARK_STREAM -->|"S3FileIO / Parquet"| ICE_RAW[("MinIO / S3 Object Storage<br/>iceberg.sales / iceberg.inventory")]
+        SPARK_STREAM -->|"S3FileIO / Parquet"| ICE_RAW[("LocalStack S3 / Object Storage<br/>iceberg.sales / iceberg.inventory")]
         NESSIE["Project Nessie Catalog<br/>Git-like Transactional Branching<br/>Branch: main"] -.->|"Metadata & Snapshot Commits"| ICE_RAW
     end
 
     subgraph S4["4. Continuous Transformation & Table Maintenance"]
         SPARK_TRANS["PySpark Transformations<br/>Deduplication · MERGE INTO"] -->|"Calculates"| ICE_GOLD[("Iceberg Gold Marts<br/>marts.fact_sales_summary")]
-        SPARK_MAINT["Iceberg Table Maintenance<br/>Bin-Pack Compaction · Snapshot Expiration"] -->|"Optimizes"| ICE_RAW
+        SPARK_MAINT["Iceberg Table Maintenance<br/>Expire Snapshots · Orphan Cleanup · Compaction · Manifest Rewrites"] -->|"Optimizes"| ICE_RAW
         SPARK_MAINT -->|"Optimizes"| ICE_GOLD
     end
 
@@ -73,27 +73,29 @@ The lakehouse tier replaces proprietary cloud data warehouses with an open, port
 ### Decoupled Components:
 * **Table Format**: **Apache Iceberg v2** format with native row-level deletion support, hidden partitioning, and schema evolution.
 * **Metadata & Catalog**: **Project Nessie** acts as a transactional Git-like catalog. Every streaming commit is recorded as an atomic snapshot on the `main` branch, enabling zero-copy branch creation, tag isolation, and instant rollbacks.
-* **Storage Protocol**: Direct **S3FileIO** (`org.apache.iceberg.aws.s3.S3FileIO`) over MinIO / LocalStack S3, bypassing S3A Hadoop listing bottlenecks and achieving cloud-native multi-part upload throughput.
-* **Compression**: Snappy/ZSTD-compressed columnar Parquet files with built-in column min/max statistics for partition and data file pruning.
+* **Storage Protocol**: Direct **S3FileIO** (`org.apache.iceberg.aws.s3.S3FileIO`) over LocalStack S3 (S3-compatible object storage), bypassing S3A Hadoop listing bottlenecks and achieving cloud-native multi-part upload throughput.
+* **Compression**: ZSTD-compressed columnar Parquet files (compression level 7) with built-in column min/max statistics for partition and data file pruning.
 
 ---
 
 ## 🔄 5. Processing & Serving Tier: Deduplication & Gold Marts
 
 ### Transformation Workflow (`06_iceberg_transform.py` / `05_iceberg_transforms.py`)
-1. **Windowed Deduplication**: Resolves duplicate streaming telemetry via window functions:
+1. **Incremental Bronze → Silver Backfill (`06_iceberg_transform.py`)**: Uses `availableNow=True` micro-batches with unified validation rules (`schemas.py` / `normalization.py`) to deduplicate valid events and quarantine poison records into partitioned `dlq_events` tables.
+2. **Windowed Deduplication & Gold Marts (`05_iceberg_transforms.py`)**: Resolves duplicate streaming telemetry via window functions:
    ```sql
    ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY timestamp DESC)
    ```
-2. **Idempotent Upsert (MERGE INTO)**: Merges raw micro-batches into dimensionally aggregated Gold-tier tables (`nessie.marts.fact_sales_summary`) partitioned by date.
+   and merges deduplicated aggregates into Gold-tier tables (`nessie.marts.fact_sales_summary`, `nessie.marts.fact_inventory_health`) partitioned by date using watermark lookback tracking (`_pipeline_watermarks`).
 3. **Serving Engine**: **Trino 440+** directly queries Iceberg metadata without interacting with Spark, serving sub-second interactive BI queries and analytics dashboards.
 
 ---
 
 ## 🧹 6. Lakehouse Table Maintenance & Compaction
 
-Streaming ingestion frequently results in small-file fragmentation ("small-files problem"). To guarantee sustained analytical query performance, an automated maintenance worker (`06_iceberg_maintenance.py`) performs:
+Streaming ingestion frequently results in small-file fragmentation ("small-files problem"). To guarantee sustained analytical query performance without breaking Nessie branch safety, the maintenance worker (`06_iceberg_maintenance.py`) first verifies that only the `main` reference is active in Nessie (blocking table-level GC if extra branches or tags exist) and then runs procedures in safe order:
 
-1. **Bin-Packing Compaction**: Executes Iceberg's `rewrite_data_files` procedure to merge small Parquet files into optimal 128 MB blocks.
-2. **Snapshot Expiration**: Automatically expires commits older than 10 snapshots using `expire_snapshots`, pruning unreferenced physical files from S3 and reclaiming storage.
-3. **Manifest Rewriting**: Optimizes Iceberg manifest trees to reduce metadata listing overhead during Trino query planning.
+1. **Snapshot Expiration (`expire_snapshots`)**: Expires snapshots older than 24 hours (`SNAPSHOT_RETENTION_HOURS=24`) while preserving at least 10 recent snapshots (`SNAPSHOT_RETAIN_LAST=10`), protecting long-running Trino queries and time-travel.
+2. **Orphan File Cleanup (`remove_orphan_files`)**: Reclaims unreferenced physical files from S3 using a 3-day safety buffer (`ORPHAN_RETENTION_HOURS=72`).
+3. **Bin-Packing Compaction (`rewrite_data_files`)**: Merges fragmented Parquet files into optimal 128 MB blocks (`target-file-size-bytes=134217728`).
+4. **Manifest Rewriting (`rewrite_manifests`)**: Optimizes Iceberg manifest trees to reduce metadata listing overhead during Trino query planning.

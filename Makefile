@@ -19,14 +19,15 @@ help: ## Show this help message
 
 # ── Infrastructure & Containers ──────────────────────────────────────────────
 
-up: ## Start all Lakehouse Docker services (Kafka, Spark, Nessie, MinIO, Trino)
+up: ## Start all Lakehouse Docker services (Kafka, Spark, Nessie, LocalStack S3, Trino)
 	$(DOCKER_COMPOSE) up -d
 
 down: ## Stop all Lakehouse Docker services
 	$(DOCKER_COMPOSE) down
 
-down-v: ## Tear down containers and wipe all local storage volumes
+down-v: ## Tear down containers and wipe all local storage volumes & checkpoints
 	$(DOCKER_COMPOSE) down -v
+	rm -rf pyspark_jobs/streaming/checkpoints
 
 restart: down up ## Restart all Lakehouse Docker containers
 
@@ -50,10 +51,10 @@ generator-dlq-test: ## Run finite generator batch with 5% poison pills for DLQ t
 stream: ## Launch the PySpark Structured Streaming Kafka -> Iceberg job
 	docker exec -it spark-master /opt/spark/bin/spark-submit \
 		--master local[4] \
-		--driver-memory 1g \
+		--driver-memory 2g \
 		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
 		--conf spark.sql.shuffle.partitions=8 \
-		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
+		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/streaming/04_iceberg_stream.py
 
 silver-transform: ## Run idempotent Bronze -> Silver + DLQ backfill transform
@@ -62,7 +63,7 @@ silver-transform: ## Run idempotent Bronze -> Silver + DLQ backfill transform
 		--driver-memory 1g \
 		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
 		--conf spark.sql.shuffle.partitions=8 \
-		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
+		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/streaming/06_iceberg_transform.py
 
 transform: ## Run batch deduplication and Gold mart materialization
@@ -71,16 +72,16 @@ transform: ## Run batch deduplication and Gold mart materialization
 		--driver-memory 1g \
 		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
 		--conf spark.sql.shuffle.partitions=8 \
-		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
+		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/complex_transforms/05_iceberg_transforms.py
 
-maintenance: ## Run table bin-packing compaction and snapshot expiration
+maintenance: ## Run guarded snapshot expiration, 3-day orphan cleanup, compaction, and manifest rewrites
 	docker exec -it spark-master /opt/spark/bin/spark-submit \
 		--master local[4] \
 		--driver-memory 1g \
 		--conf spark.jars.ivy=/opt/spark/work-dir/.ivy2 \
 		--conf spark.sql.shuffle.partitions=8 \
-		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
+		--packages org.apache.iceberg:iceberg-spark-runtime-3.5_2.12:1.5.0,org.projectnessie.nessie-integrations:nessie-spark-extensions-3.5_2.12:0.77.1,org.apache.hadoop:hadoop-aws:3.3.4,com.amazonaws:aws-java-sdk-bundle:1.12.262,software.amazon.awssdk:bundle:2.20.18,software.amazon.awssdk:url-connection-client:2.20.18 \
 		/opt/spark/work-dir/streaming/06_iceberg_maintenance.py
 
 trino-cli: ## Open Trino interactive SQL CLI inside container
@@ -88,8 +89,9 @@ trino-cli: ## Open Trino interactive SQL CLI inside container
 
 # ── Verification & Quality ───────────────────────────────────────────────────
 
-test: ## Run dataset and schema quality validation assertions
-	$(PYTHON) tests/validate_dataset.py
+test: ## Run pytest suite and Lakehouse schema/contract validation
+	RUN_LOCAL_SPARK_TESTS=1 pytest -v tests/
+	RUN_LOCAL_SPARK_TESTS=1 $(PYTHON) tests/validate_dataset.py --mode synthetic
 
 benchmark: ## Run the full 5-stage engineering benchmark suite
 	$(PYTHON) tests/benchmark_suite.py --test all

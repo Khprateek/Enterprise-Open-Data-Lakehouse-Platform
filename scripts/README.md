@@ -36,7 +36,7 @@ Scripts are provided in cross-platform formats:
   python scripts/kafka_data_generator.py --workers 2 --max-events 50000
   ```
 
-- **`run_iceberg_stream.cmd`** / **`run_iceberg_stream.sh`**: Submits PySpark Structured Streaming ingestion (`04_iceberg_stream.py`) to the containerized Spark cluster, streaming Kafka topics into Iceberg ACID tables via Project Nessie and MinIO S3.
+- **`run_iceberg_stream.cmd`** / **`run_iceberg_stream.sh`**: Submits PySpark Structured Streaming ingestion (`04_iceberg_stream.py`) to the containerized Spark cluster, streaming Kafka topics into Iceberg ACID tables via Project Nessie and LocalStack S3.
   ```bash
   # Windows
   .\scripts\run_iceberg_stream.cmd
@@ -51,7 +51,7 @@ Scripts are provided in cross-platform formats:
 ---
 
 ### ⚙️ Transformation & Lakehouse Compute
-- **`run_iceberg_transform.cmd`** / **`run_iceberg_transform.sh`**: Executes continuous real-time structured Iceberg transformations (`06_iceberg_transform.py`) in Docker, performing in-flight deduplication and upserts.
+- **`run_iceberg_transform.cmd`** / **`run_iceberg_transform.sh`**: Executes incremental Bronze-to-Silver & DLQ backfill transformations (`06_iceberg_transform.py`) in Docker, performing deduplication and quarantining malformed events.
   ```bash
   # Windows
   .\scripts\run_iceberg_transform.cmd
@@ -72,7 +72,7 @@ Scripts are provided in cross-platform formats:
   make transform
   ```
 
-- **`run_iceberg_maintenance.cmd`** / **`run_iceberg_maintenance.sh`**: Executes Iceberg table maintenance (`06_iceberg_maintenance.py`), performing bin-packing compaction (`rewrite_data_files`), snapshot expiration, and manifest tree pruning.
+- **`run_iceberg_maintenance.cmd`** / **`run_iceberg_maintenance.sh`**: Executes Iceberg table maintenance (`06_iceberg_maintenance.py`), running guarded snapshot expiration, 3-day orphan file removal, bin-packing compaction (`rewrite_data_files`), and manifest tree rewrites.
   ```bash
   # Windows
   .\scripts\run_iceberg_maintenance.cmd

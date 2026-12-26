@@ -4,7 +4,11 @@ from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, lit
 from pyspark.sql.functions import max as spark_max
 
-from ..normalization import load_normalized_events, resolve_source_table
+from ..normalization import (
+    DEFAULT_ICEBERG_TBLPROPERTIES,
+    load_normalized_events,
+    resolve_source_table,
+)
 from ..watermarks import (
     LOOKBACK_MINUTES,
     advance_watermark,
@@ -26,7 +30,7 @@ def run_inventory_health_transforms(spark: SparkSession) -> None:
     print(f"📥 Using source table for inventory health transform: {source_table}")
 
     spark.sql(
-        """
+        f"""
         CREATE TABLE IF NOT EXISTS nessie.marts.fact_inventory_health (
             snapshot_date DATE,
             warehouse_id STRING,
@@ -40,8 +44,7 @@ def run_inventory_health_transforms(spark: SparkSession) -> None:
         ) USING iceberg
         PARTITIONED BY (snapshot_date)
         TBLPROPERTIES (
-            'write.parquet.compression-codec' = 'zstd',
-            'write.parquet.compression-level' = '7'
+            {DEFAULT_ICEBERG_TBLPROPERTIES}
         )
         """
     )

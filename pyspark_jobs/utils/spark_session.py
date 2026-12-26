@@ -17,6 +17,8 @@ import platform
 from pyspark import SparkConf
 from pyspark.sql import SparkSession
 
+from .pyspark_env_config import get_lakehouse_config
+
 logger = logging.getLogger(__name__)
 
 
@@ -34,19 +36,12 @@ def get_spark_session(
     Returns:
         A fully-configured SparkSession ready for Iceberg ACID table operations.
     """
+    if env not in {"local", "cluster"}:
+        raise ValueError(f"Unsupported SPARK environment: {env}. Use 'local' or 'cluster'.")
+
+    cfg = get_lakehouse_config(env=env)
     conf = SparkConf()
     conf.setAppName(app_name)
-    # ── Host / Network Endpoint Resolution ─────────────────────────────────────
-    # If running inside Docker, services resolve to 'nessie' and 's3'.
-    # If running on the host machine, services resolve to 'localhost'.
-    is_docker = env == "cluster" or os.path.exists("/.dockerenv")
-    default_nessie_host = "nessie" if is_docker else "localhost"
-    default_s3_host = "s3" if is_docker else "localhost"
-    nessie_uri = os.getenv("NESSIE_URI", f"http://{default_nessie_host}:19120/api/v1")
-    s3_endpoint = os.getenv("S3_ENDPOINT", f"http://{default_s3_host}:4566")
-    s3_warehouse = os.getenv("S3_WAREHOUSE", "s3://warehouse")
-    aws_access_key = os.getenv("AWS_ACCESS_KEY_ID", "test")
-    aws_secret_key = os.getenv("AWS_SECRET_ACCESS_KEY", "test")
 
     # ── Master & Resource Settings ─────────────────────────────────────────────
     if env == "local":
@@ -62,12 +57,10 @@ def get_spark_session(
             if os.path.isdir(winutils_dir):
                 os.environ["HADOOP_HOME"] = winutils_dir
                 logger.info("Auto-set HADOOP_HOME = %s", winutils_dir)
-    elif env == "cluster":
+    else:
         default_driver_mem = "2g"
         default_executor_mem = "2g"
         default_shuffle_partitions = "16"
-    else:
-        raise ValueError(f"Unsupported SPARK environment: {env}. Use 'local' or 'cluster'.")
 
     conf.set("spark.sql.adaptive.enabled", "true")
 
@@ -105,14 +98,14 @@ def get_spark_session(
     )
     conf.set("spark.sql.catalog.nessie", "org.apache.iceberg.spark.SparkCatalog")
     conf.set("spark.sql.catalog.nessie.catalog-impl", "org.apache.iceberg.nessie.NessieCatalog")
-    conf.set("spark.sql.catalog.nessie.uri", nessie_uri)
-    conf.set("spark.sql.catalog.nessie.ref", os.getenv("NESSIE_REF", "main"))
-    conf.set("spark.sql.catalog.nessie.warehouse", s3_warehouse)
-    conf.set("spark.sql.catalog.nessie.s3.endpoint", s3_endpoint)
-    conf.set("spark.sql.catalog.nessie.client.region", "us-east-1")
-    conf.set("spark.sql.catalog.nessie.s3.region", "us-east-1")
-    conf.set("spark.sql.catalog.nessie.s3.access-key-id", aws_access_key)
-    conf.set("spark.sql.catalog.nessie.s3.secret-access-key", aws_secret_key)
+    conf.set("spark.sql.catalog.nessie.uri", cfg.nessie_uri)
+    conf.set("spark.sql.catalog.nessie.ref", cfg.nessie_ref)
+    conf.set("spark.sql.catalog.nessie.warehouse", cfg.s3_warehouse)
+    conf.set("spark.sql.catalog.nessie.s3.endpoint", cfg.s3_endpoint)
+    conf.set("spark.sql.catalog.nessie.client.region", cfg.aws_region)
+    conf.set("spark.sql.catalog.nessie.s3.region", cfg.aws_region)
+    conf.set("spark.sql.catalog.nessie.s3.access-key-id", cfg.aws_access_key_id)
+    conf.set("spark.sql.catalog.nessie.s3.secret-access-key", cfg.aws_secret_access_key)
     conf.set("spark.sql.catalog.nessie.s3.path-style-access", "true")
     conf.set("spark.sql.catalog.nessie.io-impl", "org.apache.iceberg.aws.s3.S3FileIO")
 
@@ -121,11 +114,12 @@ def get_spark_session(
     conf.set("spark.sql.catalog.nessie.table-default.write.parquet.compression-codec", "zstd")
     conf.set("spark.sql.catalog.nessie.table-default.write.parquet.compression-level", "7")
 
-    # S3A FileSystem for standard Spark S3 access
-    conf.set("spark.hadoop.fs.s3a.endpoint", s3_endpoint)
-    conf.set("spark.hadoop.fs.s3a.access.key", aws_access_key)
-    conf.set("spark.hadoop.fs.s3a.secret.key", aws_secret_key)
+    # S3A FileSystem for standard Spark S3 access (streaming WAL checkpoints)
+    conf.set("spark.hadoop.fs.s3a.endpoint", cfg.s3_endpoint)
+    conf.set("spark.hadoop.fs.s3a.access.key", cfg.aws_access_key_id)
+    conf.set("spark.hadoop.fs.s3a.secret.key", cfg.aws_secret_access_key)
     conf.set("spark.hadoop.fs.s3a.path.style.access", "true")
+    conf.set("spark.hadoop.fs.s3a.connection.ssl.enabled", "false")
     conf.set("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
 
     # ── User-supplied Overrides ───────────────────────────────────────────────

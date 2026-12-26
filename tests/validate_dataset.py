@@ -1,172 +1,467 @@
-# Automated Data Quality & Referential Integrity Validation Suite
+"""Automated Lakehouse schema contract, synthetic pipeline, and live audit validator."""
+
+import argparse
 import os
+import shutil
 import sys
+import tempfile
+from pathlib import Path
 
 import pandas as pd
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-def run_validation(data_dir: str = "data/raw"):
-    print("=" * 80)
-    print("AUTOMATED DATA VALIDATION SUITE")
-    print(f"Target Directory: {data_dir}")
-    print("=" * 80)
+from pyspark.sql import SparkSession, Window  # noqa: E402
+from pyspark.sql.functions import avg, col, count, lit, row_number  # noqa: E402
+from pyspark.sql.functions import round as _round  # noqa: E402
+from pyspark.sql.functions import sum as _sum  # noqa: E402
 
-    if not os.path.exists(data_dir):
-        print(f"  [INFO] Data directory '{data_dir}' not found (dataset excluded from Git).")
-        print("  Skipping raw parquet dataset assertions in environment without local data.")
-        print("=" * 80)
-        print("VALIDATION SUMMARY: 0 PASSED | 0 FAILED (SKIPPED)")
-        print("=" * 80)
-        return True
+from pyspark_jobs.complex_transforms.normalization import (  # noqa: E402
+    parse_and_classify_raw_df,
+    project_dlq_output,
+    project_silver_output,
+)
+from pyspark_jobs.complex_transforms.schemas import (  # noqa: E402
+    BRONZE_TABLE_SCHEMA,
+    DLQ_TABLE_SCHEMA,
+    FACT_INVENTORY_HEALTH_SCHEMA,
+    FACT_SALES_SUMMARY_SCHEMA,
+    INVENTORY_RAW_SCHEMA,
+    INVENTORY_SILVER_SCHEMA,
+    SALES_RAW_SCHEMA,
+    SALES_SILVER_SCHEMA,
+    get_payload_fields,
+)
+from pyspark_jobs.utils.pyspark_env_config import get_lakehouse_config  # noqa: E402
 
-    # Load all parquet tables or directories
-    tables = {}
-    for f in os.listdir(data_dir):
-        item_path = os.path.join(data_dir, f)
-        t_name = f.replace(".parquet", "") if f.endswith(".parquet") else f
+EXPECTED_RAW_SALES_FIELDS = [
+    ("event_id", "string"),
+    ("timestamp", "double"),
+    ("product_id", "string"),
+    ("customer_id", "string"),
+    ("revenue", "double"),
+    ("units_sold", "bigint"),
+    ("_corrupt_record", "string"),
+]
 
+EXPECTED_RAW_INVENTORY_FIELDS = [
+    ("event_id", "string"),
+    ("timestamp", "double"),
+    ("product_id", "string"),
+    ("warehouse_id", "string"),
+    ("quantity_change", "bigint"),
+    ("event_type", "string"),
+    ("_corrupt_record", "string"),
+]
+
+EXPECTED_TABLE_CONTRACTS = {
+    "sales.raw_events": BRONZE_TABLE_SCHEMA,
+    "inventory.raw_events": BRONZE_TABLE_SCHEMA,
+    "sales.dlq_events": DLQ_TABLE_SCHEMA,
+    "inventory.dlq_events": DLQ_TABLE_SCHEMA,
+    "sales.structured_events": SALES_SILVER_SCHEMA,
+    "inventory.structured_events": INVENTORY_SILVER_SCHEMA,
+    "marts.fact_sales_summary": FACT_SALES_SUMMARY_SCHEMA,
+    "marts.fact_inventory_health": FACT_INVENTORY_HEALTH_SCHEMA,
+}
+
+VALID_STOCKOUT_STATUSES = {"CRITICAL_STOCKOUT", "LOW_STOCK_WARNING", "OPTIMAL"}
+
+
+def _schema_signature(schema) -> list[tuple[str, str]]:
+    return [(field.name, field.dataType.simpleString()) for field in schema]
+
+
+def _build_local_spark(warehouse_dir: str) -> SparkSession:
+    return (
+        SparkSession.builder.master("local[1]")
+        .appName("lakehouse-dataset-validation")
+        .config("spark.ui.enabled", "false")
+        .config("spark.driver.host", "127.0.0.1")
+        .config("spark.driver.bindAddress", "127.0.0.1")
+        .config("spark.sql.warehouse.dir", warehouse_dir)
+        .getOrCreate()
+    )
+
+
+def _validate_contract_definitions(assert_check) -> None:
+    assert_check(
+        "Raw Schema Contract: SALES_RAW_SCHEMA",
+        _schema_signature(SALES_RAW_SCHEMA) == EXPECTED_RAW_SALES_FIELDS,
+        f"Fields: {_schema_signature(SALES_RAW_SCHEMA)}",
+    )
+    assert_check(
+        "Raw Schema Contract: INVENTORY_RAW_SCHEMA",
+        _schema_signature(INVENTORY_RAW_SCHEMA) == EXPECTED_RAW_INVENTORY_FIELDS,
+        f"Fields: {_schema_signature(INVENTORY_RAW_SCHEMA)}",
+    )
+    assert_check(
+        "Payload Field Helper Excludes _corrupt_record (sales)",
+        [f.name for f in get_payload_fields("sales")]
+        == ["event_id", "timestamp", "product_id", "customer_id", "revenue", "units_sold"],
+        "Verified clean Silver column projection",
+    )
+    assert_check(
+        "Payload Field Helper Excludes _corrupt_record (inventory)",
+        [f.name for f in get_payload_fields("inventory")]
+        == ["event_id", "timestamp", "product_id", "warehouse_id", "quantity_change", "event_type"],
+        "Verified clean Silver column projection",
+    )
+
+    for table_name, schema in EXPECTED_TABLE_CONTRACTS.items():
+        assert_check(
+            f"Iceberg Table Contract Defined: {table_name}",
+            len(schema.fields) > 0 and all(f.name for f in schema.fields),
+            f"{len(schema.fields)} typed columns",
+        )
+
+
+def _validate_synthetic_spark(assert_check) -> None:
+    has_java = shutil.which("java") is not None
+    require_spark = os.getenv("RUN_LOCAL_SPARK_TESTS") == "1"
+    if not has_java:
+        if require_spark:
+            assert_check(
+                "Local Spark Availability",
+                False,
+                "RUN_LOCAL_SPARK_TESTS=1 requires Java in PATH",
+            )
+            return
+        print("  [INFO] Java not found in PATH; skipping JVM DataFrame execution checks.")
+        return
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        existing_spark = SparkSession.getActiveSession()
+        owns_spark = existing_spark is None
+        spark = existing_spark or _build_local_spark(tmp_dir)
         try:
-            # pd.read_parquet seamlessly handles both single files and partition directories
-            tables[t_name] = pd.read_parquet(item_path)
-            print(f"  Loaded {t_name}: {len(tables[t_name]):,} rows")
+            sales_rows = [
+                (
+                    "k1",
+                    '{"event_id":"s-1","timestamp":1760000000.0,"product_id":"PRD-100","customer_id":"CUST-1","revenue":120.50,"units_sold":2}',
+                    "sales_events",
+                    0,
+                    1,
+                ),
+                (
+                    "k1",
+                    '{"event_id":"s-1","timestamp":1760000005.0,"product_id":"PRD-100","customer_id":"CUST-1","revenue":125.00,"units_sold":2}',
+                    "sales_events",
+                    0,
+                    2,
+                ),
+                (
+                    "k2",
+                    '{"event_id":"s-2","timestamp":1760000010.0,"product_id":"PRD-200","customer_id":"CUST-2","revenue":50.00,"units_sold":1}',
+                    "sales_events",
+                    0,
+                    3,
+                ),
+                ("k3", "{broken_json", "sales_events", 0, 4),
+                (
+                    "k4",
+                    '{"event_id":"s-bad-ts","product_id":"PRD-200","customer_id":"CUST-2","revenue":50.00,"units_sold":1}',
+                    "sales_events",
+                    0,
+                    5,
+                ),
+                (
+                    "k5",
+                    '{"event_id":"s-bad-rev","timestamp":1760000010.0,"product_id":"PRD-200","revenue":-5.0,"units_sold":1}',
+                    "sales_events",
+                    0,
+                    6,
+                ),
+                (
+                    "k6",
+                    '{"event_id":"s-bad-units","timestamp":1760000010.0,"product_id":"PRD-200","revenue":10.0,"units_sold":-1}',
+                    "sales_events",
+                    0,
+                    7,
+                ),
+            ]
+            sales_bronze = (
+                spark.createDataFrame(
+                    sales_rows, ["kafka_key", "raw_payload", "topic", "partition", "offset"]
+                )
+                .withColumn("partition", col("partition").cast("int"))
+                .withColumn("kafka_timestamp", lit("2026-10-09 00:00:00").cast("timestamp"))
+                .withColumn("ingested_at", lit("2026-10-09 00:00:05").cast("timestamp"))
+            )
+            assert_check(
+                "Bronze Sales Matches Contract",
+                _schema_signature(sales_bronze.schema) == _schema_signature(BRONZE_TABLE_SCHEMA),
+                "Columns and types match BRONZE_TABLE_SCHEMA",
+            )
+
+            sales_classified = parse_and_classify_raw_df(sales_bronze, "sales", SALES_RAW_SCHEMA)
+            sales_silver_raw = project_silver_output(
+                sales_classified.filter(col("error_reason").isNull()), "sales"
+            )
+            sales_dlq = project_dlq_output(
+                sales_classified.filter(col("error_reason").isNotNull())
+            )
+
+            assert_check(
+                "Silver Sales Matches Contract",
+                _schema_signature(sales_silver_raw.schema)
+                == _schema_signature(SALES_SILVER_SCHEMA),
+                "Columns and types match SALES_SILVER_SCHEMA",
+            )
+            assert_check(
+                "DLQ Sales Matches Contract",
+                _schema_signature(sales_dlq.schema) == _schema_signature(DLQ_TABLE_SCHEMA),
+                "Columns and types match DLQ_TABLE_SCHEMA",
+            )
+
+            dlq_reasons = {r["error_reason"] for r in sales_dlq.select("error_reason").collect()}
+            assert_check(
+                "DLQ Captures All Sales Poison Pills",
+                dlq_reasons
+                == {"MALFORMED_JSON", "MISSING_TIMESTAMP", "INVALID_REVENUE", "INVALID_UNITS_SOLD"},
+                f"Observed DLQ reasons: {sorted(dlq_reasons)}",
+            )
+
+            dedup_w = Window.partitionBy("event_id").orderBy(col("timestamp").desc())
+            sales_dedup = (
+                sales_silver_raw.withColumn("_rn", row_number().over(dedup_w))
+                .filter(col("_rn") == 1)
+                .drop("_rn")
+            )
+            assert_check(
+                "Silver Sales Deduplicates event_id",
+                sales_dedup.count() == 2
+                and sales_dedup.select("event_id").distinct().count() == 2,
+                f"Deduped row count={sales_dedup.count()}",
+            )
+
+            gold_sales = sales_dedup.groupBy(
+                col("timestamp").cast("date").alias("event_date"), col("product_id")
+            ).agg(
+                _round(_sum("revenue"), 2).alias("total_revenue"),
+                _sum("units_sold").alias("total_units_sold"),
+                count("event_id").alias("transaction_count"),
+                _round(avg(col("revenue") / col("units_sold")), 2).alias("avg_order_value"),
+            )
+            assert_check(
+                "Gold fact_sales_summary Matches Contract",
+                _schema_signature(gold_sales.schema)
+                == _schema_signature(FACT_SALES_SUMMARY_SCHEMA),
+                f"Schema: {_schema_signature(gold_sales.schema)}",
+            )
+            bad_gold_sales = gold_sales.filter(
+                (col("total_revenue") < 0)
+                | (col("total_units_sold") < 0)
+                | (col("transaction_count") <= 0)
+            ).count()
+            assert_check(
+                "Gold fact_sales_summary Business Invariants",
+                bad_gold_sales == 0 and gold_sales.count() == 2,
+                f"Rows={gold_sales.count()}, violations={bad_gold_sales}",
+            )
+
+            inv_rows = [
+                (
+                    "i1",
+                    '{"event_id":"inv-1","timestamp":1760000000.0,"product_id":"PRD-100","warehouse_id":"WH-1","quantity_change":80,"event_type":"RECEIPT"}',
+                    "inventory_events",
+                    0,
+                    1,
+                ),
+                (
+                    "i2",
+                    '{"event_id":"inv-2","timestamp":1760000005.0,"product_id":"PRD-100","warehouse_id":"WH-1","quantity_change":-20,"event_type":"PICK"}',
+                    "inventory_events",
+                    0,
+                    2,
+                ),
+                (
+                    "i3",
+                    '{"event_id":"inv-bad-wh","timestamp":1760000010.0,"product_id":"PRD-100","quantity_change":5,"event_type":"RECEIPT"}',
+                    "inventory_events",
+                    0,
+                    3,
+                ),
+                (
+                    "i4",
+                    '{"event_id":"inv-bad-qty","timestamp":1760000010.0,"product_id":"PRD-100","warehouse_id":"WH-1","event_type":"PICK"}',
+                    "inventory_events",
+                    0,
+                    4,
+                ),
+            ]
+            inv_bronze = (
+                spark.createDataFrame(
+                    inv_rows, ["kafka_key", "raw_payload", "topic", "partition", "offset"]
+                )
+                .withColumn("partition", col("partition").cast("int"))
+                .withColumn("kafka_timestamp", lit("2026-10-09 00:00:00").cast("timestamp"))
+                .withColumn("ingested_at", lit("2026-10-09 00:00:05").cast("timestamp"))
+            )
+            inv_classified = parse_and_classify_raw_df(inv_bronze, "inventory", INVENTORY_RAW_SCHEMA)
+            inv_silver = project_silver_output(
+                inv_classified.filter(col("error_reason").isNull()), "inventory"
+            )
+            inv_dlq = project_dlq_output(inv_classified.filter(col("error_reason").isNotNull()))
+
+            assert_check(
+                "Silver Inventory Matches Contract",
+                _schema_signature(inv_silver.schema) == _schema_signature(INVENTORY_SILVER_SCHEMA),
+                "Columns and types match INVENTORY_SILVER_SCHEMA",
+            )
+            inv_dlq_reasons = {r["error_reason"] for r in inv_dlq.select("error_reason").collect()}
+            assert_check(
+                "DLQ Captures All Inventory Poison Pills",
+                inv_dlq_reasons == {"MISSING_WAREHOUSE_ID", "MISSING_QUANTITY_CHANGE"},
+                f"Observed DLQ reasons: {sorted(inv_dlq_reasons)}",
+            )
+        finally:
+            if owns_spark:
+                spark.stop()
+
+
+def _validate_parquet_dir(data_dir: str, assert_check) -> None:
+    if not os.path.exists(data_dir):
+        assert_check("Target Parquet Directory Exists", False, f"Directory '{data_dir}' not found")
+        return
+
+    loaded: dict[str, pd.DataFrame] = {}
+    for entry in os.listdir(data_dir):
+        item_path = os.path.join(data_dir, entry)
+        name = entry[:-8] if entry.endswith(".parquet") else entry
+        try:
+            loaded[name] = pd.read_parquet(item_path)
         except Exception:
-            # Skip items that are not valid parquet data (like .csv, etc.)
             continue
 
-    results = []
+    assert_check(
+        "Loaded Exported Parquet Tables",
+        len(loaded) > 0,
+        f"Loaded {len(loaded)} table(s) from {data_dir}",
+    )
 
-    def assert_check(test_name: str, passed: bool, details: str = ""):
+    for expected_key, schema in EXPECTED_TABLE_CONTRACTS.items():
+        alt_key = expected_key.replace(".", "_")
+        df = loaded.get(expected_key) if expected_key in loaded else loaded.get(alt_key)
+        if df is None:
+            continue
+        expected_cols = [f.name for f in schema.fields]
+        missing = [c for c in expected_cols if c not in df.columns]
+        assert_check(
+            f"Parquet Contract {expected_key}",
+            not missing,
+            "All expected columns present" if not missing else f"Missing columns: {missing}",
+        )
+
+
+def _validate_live_trino(assert_check) -> None:
+    import trino
+
+    cfg = get_lakehouse_config()
+    conn = trino.dbapi.connect(
+        host=cfg.trino_host,
+        port=cfg.trino_port,
+        user=cfg.trino_user,
+        catalog=cfg.trino_catalog,
+        http_scheme="http",
+    )
+    cur = conn.cursor()
+    try:
+        for table_name, schema in EXPECTED_TABLE_CONTRACTS.items():
+            schema_name, rel_name = table_name.split(".")
+            cur.execute(f"DESCRIBE {cfg.trino_catalog}.{schema_name}.{rel_name}")
+            actual_cols = [row[0] for row in cur.fetchall()]
+            expected_cols = [f.name for f in schema.fields]
+            assert_check(
+                f"Trino Schema Contract {table_name}",
+                actual_cols == expected_cols,
+                f"Columns match ({len(actual_cols)})"
+                if actual_cols == expected_cols
+                else f"Expected {expected_cols}, got {actual_cols}",
+            )
+
+        cur.execute(
+            "SELECT COUNT(*) FROM iceberg.sales.structured_events "
+            "WHERE event_id IS NULL OR product_id IS NULL OR timestamp IS NULL OR revenue < 0 OR units_sold < 0"
+        )
+        bad_silver_sales = int(cur.fetchone()[0] or 0)
+        assert_check(
+            "Live Silver Sales Integrity",
+            bad_silver_sales == 0,
+            f"{bad_silver_sales} invalid Silver sales rows",
+        )
+
+        cur.execute(
+            "SELECT COUNT(*) FROM iceberg.marts.fact_inventory_health "
+            "WHERE stockout_risk_status NOT IN ('CRITICAL_STOCKOUT', 'LOW_STOCK_WARNING', 'OPTIMAL')"
+        )
+        bad_status = int(cur.fetchone()[0] or 0)
+        assert_check(
+            "Live Gold Inventory Status Enum",
+            bad_status == 0,
+            f"{bad_status} unexpected stockout_risk_status rows",
+        )
+    finally:
+        cur.close()
+        conn.close()
+
+
+def run_validation(mode: str = "synthetic", data_dir: str | None = None) -> bool:
+    print("=" * 80)
+    print("LAKEHOUSE SCHEMA & DATA QUALITY VALIDATION SUITE")
+    print(f"Mode: {mode}" + (f" | Target Directory: {data_dir}" if data_dir else ""))
+    print("=" * 80)
+
+    results: list[dict[str, str]] = []
+
+    def assert_check(test_name: str, passed: bool, details: str = "") -> None:
         status = "PASSED" if passed else "FAILED"
         print(f"[{status}] {test_name}: {details}")
         results.append({"Test": test_name, "Status": status, "Details": details})
-        if not passed:
-            print(f"  --> FAILURE: {details}")
 
-    print("\n--- 1. Primary Key Uniqueness Checks ---")
-    pk_map = {
-        "DimDate": "DateKey",
-        "DimRegion": "RegionKey",
-        "DimWarehouse": "WarehouseKey",
-        "DimSupplier": "SupplierKey",
-        "DimProduct": "ProductKey",
-        "DimCustomerChannel": "CustomerChannelKey",
-        "DimEmployeePlanner": "PlannerKey",
-        "DimScenario": "ScenarioKey",
-        "FactSales": "SalesLineKey",
-        "FactInventorySnapshot": "SnapshotKey",
-        "FactPurchaseOrder": "POLineKey",
-        "FactDemandForecast": "ForecastKey",
-        "FactInventoryMovement": "MovementKey",
-        "FactStockout": "StockoutEventKey",
-        "FactCustomerReturns": "ReturnLineKey",
-        "FactSupplierMonthlyPerformance": "SupplierMonthlyKey",
-    }
+    _validate_contract_definitions(assert_check)
 
-    for t_name, pk in pk_map.items():
-        if t_name in tables:
-            df = tables[t_name]
-            dups = df[pk].duplicated().sum()
-            assert_check(f"PK Uniqueness on {t_name}.{pk}", dups == 0, f"{dups:,} duplicate keys detected (Total: {len(df):,})")
-
-    print("\n--- 2. Referential Integrity & Foreign Key Checks ---")
-    dim_date_keys = set(tables["DimDate"]["DateKey"])
-    dim_prod_keys = set(tables["DimProduct"]["ProductKey"])
-    dim_supp_keys = set(tables["DimSupplier"]["SupplierKey"])
-    dim_wh_keys = set(tables["DimWarehouse"]["WarehouseKey"])
-    dim_cust_keys = set(tables["DimCustomerChannel"]["CustomerChannelKey"])
-
-    # FactSales FKs
-    df_sales = tables["FactSales"]
-    bad_order_dates = set(df_sales["OrderDateKey"]) - dim_date_keys
-    bad_prod_sales = set(df_sales["ProductKey"]) - dim_prod_keys
-    bad_cust_sales = set(df_sales["CustomerChannelKey"]) - dim_cust_keys
-    bad_wh_sales = set(df_sales["WarehouseKey"]) - dim_wh_keys
-
-    assert_check("FactSales -> DimDate (OrderDateKey)", len(bad_order_dates) == 0, f"{len(bad_order_dates)} orphan dates")
-    assert_check("FactSales -> DimProduct (ProductKey)", len(bad_prod_sales) == 0, f"{len(bad_prod_sales)} orphan products")
-    assert_check("FactSales -> DimCustomerChannel", len(bad_cust_sales) == 0, f"{len(bad_cust_sales)} orphan customers")
-    assert_check("FactSales -> DimWarehouse", len(bad_wh_sales) == 0, f"{len(bad_wh_sales)} orphan warehouses")
-
-    # FactInventorySnapshot FKs
-    df_inv = tables["FactInventorySnapshot"]
-    bad_snap_dates = set(df_inv["SnapshotDateKey"]) - dim_date_keys
-    bad_snap_prods = set(df_inv["ProductKey"]) - dim_prod_keys
-    bad_snap_whs = set(df_inv["WarehouseKey"]) - dim_wh_keys
-    assert_check("FactInventorySnapshot -> DimDate", len(bad_snap_dates) == 0, f"{len(bad_snap_dates)} orphan dates")
-    assert_check("FactInventorySnapshot -> DimProduct", len(bad_snap_prods) == 0, f"{len(bad_snap_prods)} orphan products")
-    assert_check("FactInventorySnapshot -> DimWarehouse", len(bad_snap_whs) == 0, f"{len(bad_snap_whs)} orphan warehouses")
-
-    # FactPurchaseOrder FKs
-    df_po = tables["FactPurchaseOrder"]
-    bad_po_supp = set(df_po["SupplierKey"]) - dim_supp_keys
-    bad_po_prod = set(df_po["ProductKey"]) - dim_prod_keys
-    bad_po_wh = set(df_po["ReceivingWarehouseKey"]) - dim_wh_keys
-    assert_check("FactPurchaseOrder -> DimSupplier", len(bad_po_supp) == 0, f"{len(bad_po_supp)} orphan suppliers")
-    assert_check("FactPurchaseOrder -> DimProduct", len(bad_po_prod) == 0, f"{len(bad_po_prod)} orphan products")
-    assert_check("FactPurchaseOrder -> DimWarehouse", len(bad_po_wh) == 0, f"{len(bad_po_wh)} orphan warehouses")
-
-    print("\n--- 3. Chronological Validity Checks ---")
-    bad_ship_dates = (df_sales["ShipDate"] < df_sales["OrderDate"]).sum()
-    bad_deliv_dates = (df_sales["DeliveryDate"] < df_sales["ShipDate"]).sum()
-    assert_check("FactSales ShipDate >= OrderDate", bad_ship_dates == 0, f"{bad_ship_dates} premature shipments")
-    assert_check("FactSales DeliveryDate >= ShipDate", bad_deliv_dates == 0, f"{bad_deliv_dates} premature deliveries")
-
-    df_po_comp = df_po[df_po["POStatus"] == "Completed"]
-    bad_po_dates = (df_po_comp["ActualDockReceiptDate"] < df_po_comp["POCreationDate"]).sum()
-    assert_check("FactPurchaseOrder DockReceipt >= POCreationDate", bad_po_dates == 0, f"{bad_po_dates} impossible dock arrivals")
-
-    print("\n--- 4. Quantity & Non-Negative Inventory Checks ---")
-    neg_sales_qty = (df_sales["OrderedQuantity"] <= 0).sum()
-    neg_ship_qty = (df_sales["ShippedQuantity"] < 0).sum()
-    neg_cogs = (df_sales["CostOfGoodsSold"] < 0).sum()
-    assert_check("FactSales Positive Order Quantity", neg_sales_qty == 0, f"{neg_sales_qty} non-positive order quantities")
-    assert_check("FactSales Non-Negative Shipped Quantity", neg_ship_qty == 0, f"{neg_ship_qty} negative shipped quantities")
-    assert_check("FactSales Non-Negative COGS", neg_cogs == 0, f"{neg_cogs} negative COGS amounts")
-
-    neg_on_hand = (df_inv["OnHandQuantity"] < 0).sum()
-    neg_avail = (df_inv["AvailableQuantity"] < 0).sum()
-    neg_val = (df_inv["InventoryValuation"] < 0).sum()
-    assert_check("FactInventorySnapshot Non-Negative OnHand", neg_on_hand == 0, f"{neg_on_hand} negative on-hand balances")
-    assert_check("FactInventorySnapshot Non-Negative Available", neg_avail == 0, f"{neg_avail} negative available balances")
-    assert_check("FactInventorySnapshot Non-Negative Valuation", neg_val == 0, f"{neg_val} negative valuations")
-
-    print("\n--- 5. Stockout Duration & Lost Sales Realism Checks ---")
-    df_stockout = tables["FactStockout"]
-    if len(df_stockout) > 0:
-        bad_duration = (df_stockout["StockoutDurationDays"] <= 0).sum()
-        neg_lost_demand = (df_stockout["EstimatedLostDemandUnits"] <= 0).sum()
-        neg_lost_rev = (df_stockout["EstimatedLostRevenueAmount"] < 0).sum()
-        bad_so_dates = (df_stockout["EndDate"] < df_stockout["StartDate"]).sum()
-        assert_check("FactStockout Valid Positive Duration", bad_duration == 0, f"{bad_duration} non-positive durations")
-        assert_check("FactStockout Non-Negative Lost Demand", neg_lost_demand == 0, f"{neg_lost_demand} negative lost demand")
-        assert_check("FactStockout Non-Negative Lost Revenue", neg_lost_rev == 0, f"{neg_lost_rev} negative lost revenue")
-        assert_check("FactStockout EndDate >= StartDate", bad_so_dates == 0, f"{bad_so_dates} inverted dates")
-
-    print("\n--- 6. Customer Returns Consistency Checks ---")
-    df_returns = tables["FactCustomerReturns"]
-    bad_ret_qty = (df_returns["ReturnedQuantity"] <= 0).sum()
-    bad_ret_disp = ((df_returns["RestockedQuantity"] + df_returns["ScrappedQuantity"]) != df_returns["ReturnedQuantity"]).sum()
-    bad_ret_dates = (df_returns["ReturnDate"] < df_returns["OriginalOrderDate"]).sum()
-    assert_check("FactCustomerReturns Positive Return Qty", bad_ret_qty == 0, f"{bad_ret_qty} non-positive returns")
-    assert_check("FactCustomerReturns Disposition Balance (Restocked + Scrapped == Returned)", bad_ret_disp == 0, f"{bad_ret_disp} unbalanced dispositions")
-    assert_check("FactCustomerReturns ReturnDate >= OrderDate", bad_ret_dates == 0, f"{bad_ret_dates} premature returns")
-
-    print("\n--- 7. Supplier Scorecard Reconciliation Checks ---")
-    df_supp_perf = tables["FactSupplierMonthlyPerformance"]
-    bad_otif_rate = ((df_supp_perf["OTIFRatePct"] < 0) | (df_supp_perf["OTIFRatePct"] > 100)).sum()
-    bad_fill_rate = (df_supp_perf["LineFillRatePct"] < 0).sum()
-    assert_check("FactSupplierMonthlyPerformance Valid OTIF Rate (0-100%)", bad_otif_rate == 0, f"{bad_otif_rate} out-of-bounds OTIF rates")
-    assert_check("FactSupplierMonthlyPerformance Non-Negative Fill Rate", bad_fill_rate == 0, f"{bad_fill_rate} negative fill rates")
+    if mode == "synthetic":
+        _validate_synthetic_spark(assert_check)
+    elif mode == "parquet":
+        if not data_dir:
+            assert_check("Parquet Target Specified", False, "--data-dir is required for parquet mode")
+        else:
+            _validate_parquet_dir(data_dir, assert_check)
+    elif mode == "trino":
+        _validate_live_trino(assert_check)
+    else:
+        assert_check("Validation Mode", False, f"Unknown mode: {mode}")
 
     print("=" * 80)
-    failed_count = sum([1 for r in results if r["Status"] == "FAILED"])
-    passed_count = sum([1 for r in results if r["Status"] == "PASSED"])
+    failed_count = sum(1 for r in results if r["Status"] == "FAILED")
+    passed_count = sum(1 for r in results if r["Status"] == "PASSED")
     print(f"VALIDATION SUMMARY: {passed_count} PASSED | {failed_count} FAILED")
     print("=" * 80)
+    return passed_count > 0 and failed_count == 0
 
-    return failed_count == 0
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Validate Lakehouse schemas and data quality")
+    parser.add_argument(
+        "--mode",
+        choices=["synthetic", "parquet", "trino"],
+        default=None,
+        help="Validation mode: synthetic (default), parquet (local dir), or trino (live cluster)",
+    )
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Directory of exported Lakehouse Parquet tables when using parquet mode",
+    )
+    args = parser.parse_args()
+
+    mode = args.mode or ("parquet" if args.data_dir else "synthetic")
+    success = run_validation(mode=mode, data_dir=args.data_dir)
+    return 0 if success else 1
+
 
 if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else "data/raw"
-    success = run_validation(target)
-    sys.exit(0 if success else 1)
+    sys.exit(main())

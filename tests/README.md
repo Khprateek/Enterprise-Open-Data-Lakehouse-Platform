@@ -12,9 +12,9 @@ This directory contains automated test suites, engineering benchmarks, quality a
   python tests/benchmark_suite.py --test all
   ```
 
-- **`validate_dataset.py`**: Automated data quality, nullability, referential integrity, and business logic verification suite for Parquet datasets.
+- **`validate_dataset.py`**: Automated Lakehouse schema contract, DLQ routing, and data quality validation suite (supports `--mode synthetic`, `--mode parquet --data-dir <dir>`, and `--mode trino`).
   ```powershell
-  python tests/validate_dataset.py
+  python tests/validate_dataset.py --mode synthetic
   ```
 
 - **`verify_setup.py` (in `pyspark_jobs/`)**: Comprehensive pre-flight verification script checking PySpark, local DataFrame engines, Windows winutils, and connectivity to Lakehouse services (Kafka, Nessie, LocalStack S3, Trino).

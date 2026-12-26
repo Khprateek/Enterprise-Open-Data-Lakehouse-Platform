@@ -119,7 +119,7 @@ df = None
 if spark:
     try:
         from pyspark.sql import functions as F
-        from pyspark.sql.types import StructType, StructField, StringType, IntegerType, DoubleType
+        from pyspark.sql.types import DoubleType, IntegerType, StringType, StructField, StructType
 
         schema = StructType([
             StructField("sku_id",       StringType(),  nullable=False),
