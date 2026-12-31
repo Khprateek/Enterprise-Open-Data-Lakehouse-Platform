@@ -1,7 +1,7 @@
 """
 pyspark_env_config.py
 =====================
-Centralised environment configuration for the Open Data Lakehouse platform.
+Centralised environment configuration for the Enterprise Open Data Lakehouse Platform.
 Reads environment variables (or falls back to defaults) for Apache Kafka, Spark,
 Iceberg, Nessie, SeaweedFS / Cloudflare R2 (S3-compatible storage), and Trino.
 
@@ -78,7 +78,7 @@ def resolve_spark_env(default: str = "local") -> str:
 
 @dataclass
 class LakehouseEnvConfig:
-    """Configuration settings for the Enterprise Open Data Lakehouse."""
+    """Configuration settings for the Enterprise Open Data Lakehouse Platform."""
 
     # ── Execution Environment ─────────────────────────────────────────────────
     env: str = "local"

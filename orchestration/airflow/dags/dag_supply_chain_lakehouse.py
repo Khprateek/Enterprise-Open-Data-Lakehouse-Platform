@@ -1,5 +1,5 @@
 """
-Apache Airflow Production Reference DAG: Enterprise Open Data Lakehouse Hub
+Apache Airflow Production Reference DAG: Enterprise Open Data Lakehouse Platform
 Schedule: Daily @ 02:00 UTC (0 2 * * *)
 Target Architecture: Apache Kafka (KRaft) -> PySpark Structured Streaming -> Apache Iceberg v2 (Nessie + SeaweedFS / R2) -> Trino
 

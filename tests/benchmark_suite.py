@@ -1,7 +1,7 @@
 """
 benchmark_suite.py
 ==================
-Enterprise Open Data Lakehouse — Empirical Benchmark & Verification Suite
+Enterprise Open Data Lakehouse Platform — Empirical Benchmark & Verification Suite
 
 This script implements the 5 industry-standard distributed systems tests to empirically
 measure and verify all architectural performance metrics claimed in the project documentation:

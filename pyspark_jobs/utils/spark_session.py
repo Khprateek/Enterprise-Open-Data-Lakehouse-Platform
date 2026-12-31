@@ -1,7 +1,7 @@
 """
 spark_session.py
 ================
-Centralised SparkSession factory for the Enterprise Open Data Lakehouse.
+Centralised SparkSession factory for the Enterprise Open Data Lakehouse Platform.
 Configures Apache Iceberg, Project Nessie catalog, and S3A / S3FileIO storage.
 
 Usage:
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 def get_spark_session(
     env: str = "local",
-    app_name: str = "EnterpriseLakehouseHub",
+    app_name: str = "EnterpriseOpenDataLakehousePlatform",
     extra_conf: dict | None = None,
 ) -> SparkSession:
     """

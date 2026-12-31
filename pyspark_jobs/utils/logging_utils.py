@@ -1,7 +1,7 @@
 """
 logging_utils.py
 ================
-Structured logging setup for PySpark jobs in the Open Data Lakehouse.
+Structured logging setup for PySpark jobs in the Enterprise Open Data Lakehouse Platform.
 
 Sets up Python logging + adjusts Spark/Py4J verbosity so the console stays
 readable during development.

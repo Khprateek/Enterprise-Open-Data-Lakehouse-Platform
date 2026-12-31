@@ -1,5 +1,5 @@
 -- ============================================================================
--- Enterprise Open Data Lakehouse — Trino Analytical & Metadata SQL Reference
+-- Enterprise Open Data Lakehouse Platform — Trino Analytical & Metadata SQL Reference
 -- Engine: Trino 440+ over Apache Iceberg v2 & Project Nessie
 -- ============================================================================
 
