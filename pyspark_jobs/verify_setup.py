@@ -8,7 +8,7 @@ Run this to verify that:
   2. The SparkSession factory works in local mode.
   3. Basic Spark operations (DataFrame creation, SQL, Parquet write) work.
   4. Windows winutils / HADOOP_HOME is properly configured.
-  5. Lakehouse services (Redpanda, Nessie, SeaweedFS S3, Trino) are reachable.
+  5. Lakehouse services (Apache Kafka, Nessie, SeaweedFS S3, Trino) are reachable.
 
 Usage (PowerShell):
     python pyspark_jobs/verify_setup.py
@@ -195,7 +195,7 @@ def check_port(host: str, port: int) -> bool:
 
 
 services = [
-    ("Redpanda Broker (Kafka API)", "localhost", 29092),
+    ("Apache Kafka Broker (KRaft)", "localhost", 29092),
     ("SeaweedFS S3 Gateway", "localhost", 8333),
     ("Project Nessie Catalog", "localhost", 19120),
     ("Trino SQL Engine", "localhost", 8080),

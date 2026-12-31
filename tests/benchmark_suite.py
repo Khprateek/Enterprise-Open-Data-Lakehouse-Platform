@@ -92,7 +92,7 @@ def get_kafka_total_offsets(topics=("sales_events", "inventory_events")) -> dict
 # ==============================================================================
 def run_performance_test(duration_sec: int = 15, workers: int = 2) -> dict:
     print("\n" + "=" * 75)
-    print("  TEST 1: PERFORMANCE & THROUGHPUT BENCHMARK (Generator -> Redpanda)")
+    print("  TEST 1: PERFORMANCE & THROUGHPUT BENCHMARK (Generator -> Kafka)")
     print("=" * 75)
 
     pre_offsets = get_kafka_total_offsets()

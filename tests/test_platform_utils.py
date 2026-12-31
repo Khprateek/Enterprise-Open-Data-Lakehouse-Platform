@@ -42,12 +42,20 @@ class RunnerScriptsTests(unittest.TestCase):
             sh_text = sh_path.read_text(encoding="utf-8")
             self.assertNotIn("docker exec -it", sh_text)
 
-        # Verify Airflow DAG includes hadoop-aws / aws-java-sdk-bundle for S3A checkpoints
+        # Verify Airflow DAG uses Apache Kafka KRaft and includes S3A JARs for checkpoints
         dag_src = (
             PROJECT_ROOT / "orchestration" / "airflow" / "dags" / "dag_supply_chain_lakehouse.py"
         ).read_text(encoding="utf-8")
         self.assertIn("org.apache.hadoop:hadoop-aws:3.3.4", dag_src)
+        self.assertIn("Apache Kafka (KRaft)", dag_src)
         self.assertNotIn("localstack", dag_src.lower())
+
+        # Verify Compose topology uses Apache Kafka KRaft + one-shot topic init cleanly
+        compose_src = (PROJECT_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("apache/kafka:3.9.1", compose_src)
+        self.assertIn("KAFKA_PROCESS_ROLES", compose_src)
+        self.assertIn("kafka-init:", compose_src)
+        self.assertNotIn("zookeeper", compose_src.lower())
 
     def test_load_project_env_respects_existing_env_vars(self):
         with patch.dict(os.environ, {"S3_ENDPOINT": "https://override.example.com"}, clear=True):

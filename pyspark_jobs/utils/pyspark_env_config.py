@@ -2,7 +2,7 @@
 pyspark_env_config.py
 =====================
 Centralised environment configuration for the Open Data Lakehouse platform.
-Reads environment variables (or falls back to defaults) for Redpanda/Kafka, Spark,
+Reads environment variables (or falls back to defaults) for Apache Kafka, Spark,
 Iceberg, Nessie, SeaweedFS / Cloudflare R2 (S3-compatible storage), and Trino.
 
 Usage:
@@ -84,7 +84,7 @@ class LakehouseEnvConfig:
     env: str = "local"
     """Spark execution environment: 'local' (host) | 'cluster' (Docker Spark)"""
 
-    # ── Streaming Broker (Redpanda — Kafka API Compatible) ────────────────────
+    # ── Streaming Broker (Apache Kafka — KRaft Mode) ─────────────────────────
     kafka_bootstrap_servers: str = "localhost:29092"
     """Kafka bootstrap servers for streaming producer and consumer."""
     kafka_sales_topic: str = "sales_events"

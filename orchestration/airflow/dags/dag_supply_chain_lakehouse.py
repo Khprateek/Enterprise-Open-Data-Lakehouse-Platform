@@ -1,7 +1,7 @@
 """
 Apache Airflow Production Reference DAG: Enterprise Open Data Lakehouse Hub
 Schedule: Daily @ 02:00 UTC (0 2 * * *)
-Target Architecture: Redpanda (Kafka API) -> PySpark Structured Streaming -> Apache Iceberg v2 (Nessie + SeaweedFS / R2) -> Trino
+Target Architecture: Apache Kafka (KRaft) -> PySpark Structured Streaming -> Apache Iceberg v2 (Nessie + SeaweedFS / R2) -> Trino
 
 Pipeline Workflow:
 1. Verify Lakehouse storage & metadata endpoints (Nessie & SeaweedFS S3 / S3-compatible storage).

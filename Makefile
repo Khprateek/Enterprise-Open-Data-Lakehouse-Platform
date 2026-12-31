@@ -19,13 +19,13 @@ help: ## Show this help message
 
 # ── Infrastructure & Containers ──────────────────────────────────────────────
 
-up: ## Start all Lakehouse Docker services (Redpanda, Spark, Nessie, SeaweedFS S3, Trino)
+up: ## Start all Lakehouse Docker services (Kafka KRaft, Spark, Nessie, SeaweedFS S3, Trino)
 	$(DOCKER_COMPOSE) up -d
 
 down: ## Stop all Lakehouse Docker services
 	$(DOCKER_COMPOSE) down
 
-down-v: ## Tear down containers and wipe all Docker storage volumes (warehouse, checkpoints, Nessie, Redpanda)
+down-v: ## Tear down containers and wipe all Docker storage volumes (warehouse, checkpoints, Nessie, Kafka)
 	$(DOCKER_COMPOSE) down -v
 
 restart: down up ## Restart all Lakehouse Docker containers

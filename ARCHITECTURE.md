@@ -10,9 +10,8 @@ This document provides an in-depth technical specification of the **Enterprise O
 ```mermaid
 flowchart TD
     subgraph S1["1. Event Generation & Streaming Ingestion"]
-        G["Python Telemetry Generator<br/>(Multiprocessing Event Engine)"] -->|"JSON Telemetry"| K1[("Redpanda: sales_events<br/>16 Partitions")]
-        G -->|"JSON Telemetry"| K2[("Redpanda: inventory_events<br/>16 Partitions")]
-        RP_CONSOLE["Redpanda Console & Schema Registry<br/>Port 8082 · Port 18081"] -.->|"Cluster & Schema Ops"| K1
+        G["Python Telemetry Generator<br/>(Multiprocessing Event Engine)"] -->|"JSON Telemetry"| K1[("Kafka (KRaft): sales_events<br/>16 Partitions")]
+        G -->|"JSON Telemetry"| K2[("Kafka (KRaft): inventory_events<br/>16 Partitions")]
     end
 
     subgraph S2["2. Distributed Stream Processing"]
@@ -40,7 +39,7 @@ flowchart TD
 
 ---
 
-## 📡 2. Ingestion Layer: Event Engine & Redpanda (Kafka API)
+## 📡 2. Ingestion Layer: Event Engine & Apache Kafka (KRaft)
 
 The ingestion layer simulates a global omnichannel retail and supply chain network, emitting concurrent sales orders and warehouse inventory stock changes.
 

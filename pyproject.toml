@@ -13,7 +13,6 @@ authors = [
 ]
 keywords = [
     "data-lakehouse",
-    "redpanda",
     "apache-kafka",
     "apache-spark",
     "apache-iceberg",

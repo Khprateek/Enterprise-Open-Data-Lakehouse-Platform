@@ -5,7 +5,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![CI](https://github.com/Khprateek/Enterprise-Open-Data-Lakehouse-Platform/actions/workflows/ci.yml/badge.svg)](https://github.com/Khprateek/Enterprise-Open-Data-Lakehouse-Platform/actions/workflows/ci.yml)
-[![Redpanda](https://img.shields.io/badge/Redpanda-Kafka_API_Streaming-E74C3C?logo=apache-kafka&logoColor=white)](https://redpanda.com/)
+[![Kafka](https://img.shields.io/badge/Apache_Kafka-3.9_(KRaft)-231F20?logo=apache-kafka&logoColor=white)](https://kafka.apache.org/)
 [![Spark](https://img.shields.io/badge/Apache_Spark-3.5-E25A1C?logo=apache-spark&logoColor=white)](https://spark.apache.org/)
 [![Iceberg](https://img.shields.io/badge/Apache_Iceberg-v2_ACID-008282?logo=apache&logoColor=white)](https://iceberg.apache.org/)
 [![Nessie](https://img.shields.io/badge/Project_Nessie-Git_Catalog-336699?logo=git&logoColor=white)](https://projectnessie.org/)
@@ -24,7 +24,7 @@
 
 The **Enterprise Open Data Lakehouse Platform** is a distributed, vendor-neutral data streaming and lakehouse architecture built for omnichannel supply chain operations. 
 
-By combining **Redpanda (Kafka API)**, **PySpark Structured Streaming**, **Apache Iceberg v2**, **Project Nessie**, and **Trino**, the platform achieves:
+By combining **Apache Kafka (KRaft)**, **PySpark Structured Streaming**, **Apache Iceberg v2**, **Project Nessie**, and **Trino**, the platform achieves:
 * **Zero Vendor Lock-in**: Full architectural decoupling of Storage (SeaweedFS locally / Cloudflare R2 & S3-compatible object storage in production), Table Metadata (Iceberg), Catalog (Nessie), and Compute (PySpark & Trino).
 * **ACID Transactions on Object Storage**: Snapshot isolation, concurrent micro-batch appends, and schema evolution directly on cloud object storage.
 * **Git-like Catalog Operations**: Zero-copy branching, atomic tagging, and instant catalog rollbacks powered by Project Nessie.
@@ -38,9 +38,8 @@ By combining **Redpanda (Kafka API)**, **PySpark Structured Streaming**, **Apach
 ```mermaid
 flowchart TD
     subgraph S1["1. Ingestion Layer"]
-        G["Python Event Engine<br/>Multiprocessing Telemetry Generator"] -->|"LZ4 JSON"| K1[("Redpanda: sales_events<br/>16 Partitions")]
-        G -->|"LZ4 JSON"| K2[("Redpanda: inventory_events<br/>16 Partitions")]
-        RP_UI["Redpanda Console & Schema Registry<br/>Port 8082 · Port 18081"] -.->|"Topic & Schema Ops"| K1
+        G["Python Event Engine<br/>Multiprocessing Telemetry Generator"] -->|"LZ4 JSON"| K1[("Kafka (KRaft): sales_events<br/>16 Partitions")]
+        G -->|"LZ4 JSON"| K2[("Kafka (KRaft): inventory_events<br/>16 Partitions")]
     end
 
     subgraph S2["2. Stream Processing Layer"]
@@ -175,7 +174,7 @@ python pyspark_jobs/verify_setup.py
 ```
 
 ### 3. Bootstrap Lakehouse Services (Docker)
-Start Redpanda (with Schema Registry & Console), Spark Master, SeaweedFS S3, Nessie, and Trino:
+Start Apache Kafka (KRaft), Spark Master, SeaweedFS S3, Nessie, and Trino:
 
 ```bash
 # Via Make (Universal)
@@ -184,24 +183,24 @@ make up
 # Or via Docker Compose directly
 docker compose up -d
 ```
-*Verify containers are running via `docker ps`. Open Redpanda Console at `http://localhost:8082` and SeaweedFS Admin UI at `http://localhost:12535`.*
+*Verify containers are running via `docker ps`, check initialized 16-partition topics via `docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe`, and open SeaweedFS Admin UI at `http://localhost:12535`.*
 
 ### Persistent Docker Data
 
 Compose stores SeaweedFS (`chrislusf/seaweedfs` `weed mini` on `http://localhost:8333`) state,
-Nessie's PostgreSQL catalog (`JDBC`), and Redpanda data in named Docker volumes
+Nessie's PostgreSQL catalog (`JDBC`), and Apache Kafka KRaft logs (`kafka-data`) in named Docker volumes
 (keeping POSIX filesystem permissions intact on Windows). SeaweedFS pre-creates the
 `warehouse` and `checkpoints` buckets on startup via `-bucket=warehouse,checkpoints`, and Spark streaming
 checkpoints are written directly to `s3a://checkpoints` alongside `s3://warehouse`.
 Switching to Cloudflare R2 requires only overriding `S3_ENDPOINT`, `AWS_REGION=auto`, and R2 credentials in `.env` (see `.env.example`).
 
-To prevent runaway disk usage, Redpanda retention is bounded (`log_retention_ms=7200000`,
-`retention_bytes=16777216` per partition) and container logs are rotated (`10m` × `3` files).
+To prevent runaway disk usage, Kafka retention is bounded (`KAFKA_LOG_RETENTION_HOURS=2`,
+`KAFKA_LOG_RETENTION_BYTES=16777216`, `KAFKA_LOG_SEGMENT_BYTES=8388608` per partition) and container logs are rotated (`10m` × `3` files).
 On Windows, point **Docker Desktop → Settings → Resources → Advanced → Disk image location**
 to your `D:` drive so named Docker volumes do not fill `C:`.
 
 `docker compose down` preserves all named volumes (`warehouse`, `checkpoints`, Nessie catalog,
-and Redpanda offsets stay in sync). `docker compose down -v` (or `make down-v`) removes all named
+and Kafka offsets stay in sync). `docker compose down -v` (or `make down-v`) removes all named
 volumes and resets the platform cleanly from scratch.
 
 ### 4. Run the Streaming & Transformation Pipelines
@@ -264,7 +263,7 @@ ORDER BY committed_at DESC;
 
 Throughput, backpressure, storage efficiency, compaction, and OLAP query latency are evaluated using the automated **5-Stage Engineering Benchmark Harness**:
 
-* 🧪 **[Automated Benchmark Harness (`tests/benchmark_suite.py`)](tests/benchmark_suite.py)** — Executable CLI test suite that queries real Redpanda/Kafka broker watermarks, Spark Streaming telemetry (`metrics_iceberg.json`), and Iceberg metadata tables via Trino (`$files`, `$snapshots`), saving results to `tests/output/benchmark_results.json`.
+* 🧪 **[Automated Benchmark Harness (`tests/benchmark_suite.py`)](tests/benchmark_suite.py)** — Executable CLI test suite that queries real Kafka broker watermarks, Spark Streaming telemetry (`metrics_iceberg.json`), and Iceberg metadata tables via Trino (`$files`, `$snapshots`), saving results to `tests/output/benchmark_results.json`.
 
 | Benchmark Stage | Verification Target | Empirical Verification Method |
 | :--- | :--- | :--- |
