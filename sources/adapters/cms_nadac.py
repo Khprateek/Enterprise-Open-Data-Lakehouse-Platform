@@ -34,6 +34,8 @@ def normalize_nadac_record(raw: dict[str, Any]) -> dict[str, Any] | None:
     ndc = str(lowered.get("ndc") or "").strip()
     eff_date = _parse_date(lowered.get("effective_date"))
     raw_price = lowered.get("nadac_per_unit")
+    if raw_price in (None, ""):
+        raw_price = lowered.get("new_nadac_per_unit")
     if not ndc or not eff_date or raw_price in (None, ""):
         return None
     try:
@@ -92,7 +94,11 @@ def fetch_and_publish(
 
     with session.get(csv_url, stream=True, timeout=60) as resp:
         resp.raise_for_status()
-        lines = (line for line in resp.iter_lines(decode_unicode=True) if line)
+        lines = (
+            line.decode("utf-8", errors="replace") if isinstance(line, bytes) else line
+            for line in resp.iter_lines()
+            if line
+        )
         reader = csv.DictReader(lines)
         for row in reader:
             if sent >= limit:

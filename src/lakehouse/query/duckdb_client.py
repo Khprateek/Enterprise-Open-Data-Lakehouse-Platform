@@ -20,7 +20,7 @@ def resolve_iceberg_metadata_location(
     """Ask Project Nessie REST v1 for the active Iceberg metadataLocation of a table."""
     base = nessie_uri.rstrip("/")
     encoded_ref = urllib.parse.quote(ref, safe="")
-    url = f"{base}/trees/tree/{encoded_ref}/contents"
+    url = f"{base}/contents?ref={encoded_ref}"
     payload = json.dumps({"requestedKeys": [{"elements": [namespace, table]}]}).encode("utf-8")
     req = urllib.request.Request(
         url,
