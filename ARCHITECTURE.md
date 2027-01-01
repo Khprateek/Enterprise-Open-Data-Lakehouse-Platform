@@ -1,99 +1,29 @@
 # Enterprise Open Data Lakehouse Platform
-## Comprehensive Architecture Specification
+## Technical Architecture Specification (v2.1 — Locked 5-Container Minimal Stack)
 
-This document provides an in-depth technical specification of the **Enterprise Open Data Lakehouse Platform**. The system is built entirely on open-source, vendor-neutral technologies—decoupling compute, catalog, and storage to process high-throughput streaming supply chain telemetry and serve sub-second analytical queries.
-
----
-
-## 🏗️ 1. High-Level System Architecture
-
-```mermaid
-flowchart TD
-    subgraph S1["1. Event Generation & Streaming Ingestion"]
-        G["Python Telemetry Generator<br/>(Multiprocessing Event Engine)"] -->|"JSON Telemetry"| K1[("Kafka (KRaft): sales_events<br/>16 Partitions")]
-        G -->|"JSON Telemetry"| K2[("Kafka (KRaft): inventory_events<br/>16 Partitions")]
-    end
-
-    subgraph S2["2. Distributed Stream Processing"]
-        SPARK_STREAM["PySpark Structured Streaming<br/>5s Micro-Batch · S3 WAL Checkpoints"]
-        K1 --> SPARK_STREAM
-        K2 --> SPARK_STREAM
-    end
-
-    subgraph S3["3. Open Lakehouse Storage & Catalog Tier"]
-        SPARK_STREAM -->|"S3FileIO / Parquet"| ICE_RAW[("SeaweedFS S3 / Cloudflare R2 Parity<br/>iceberg.sales / iceberg.inventory")]
-        NESSIE["Project Nessie Catalog<br/>Git-like Transactional Branching<br/>Branch: main"] -.->|"Metadata & Snapshot Commits"| ICE_RAW
-    end
-
-    subgraph S4["4. Continuous Transformation & Table Maintenance"]
-        SPARK_TRANS["PySpark Transformations<br/>Deduplication · MERGE INTO"] -->|"Calculates"| ICE_GOLD[("Iceberg Gold Marts<br/>marts.fact_sales_summary")]
-        SPARK_MAINT["Iceberg Table Maintenance<br/>Expire Snapshots · Orphan Cleanup · Compaction · Manifest Rewrites"] -->|"Optimizes"| ICE_RAW
-        SPARK_MAINT -->|"Optimizes"| ICE_GOLD
-    end
-
-    subgraph S5["5. Analytical Serving Layer"]
-        TRINO["Trino Distributed SQL Engine<br/>Metadata Zero-Copy Optimization"] -->|"Federated Queries"| ICE_GOLD
-        TRINO -->|"Ad-Hoc Inspection"| ICE_RAW
-    end
-```
+> See [DECISIONS.md](DECISIONS.md) for the locked technology constraints and [ROADMAP.md](ROADMAP.md) for all planned data sources.
 
 ---
 
-## 📡 2. Ingestion Layer: Event Engine & Apache Kafka (KRaft)
+## 1. Locked Minimal Infrastructure (~860 MB Idle RAM)
 
-The ingestion layer simulates a global omnichannel retail and supply chain network, emitting concurrent sales orders and warehouse inventory stock changes.
-
-### Topic Configurations (`sales_events` & `inventory_events`)
-* **`sales_events`** (16 Partitions):
-  * **Payload Schema**: `event_id` (UUID), `timestamp` (Unix epoch), `product_id` (SKU), `customer_id` (String), `revenue` (Float), `units_sold` (Integer).
-  * **Ingestion Characteristics**: High burst capability, sub-millisecond producer latency, LZ4 compression.
-* **`inventory_events`** (16 Partitions):
-  * **Payload Schema**: `event_id` (UUID), `timestamp` (Unix epoch), `product_id` (SKU), `warehouse_id` (Facility Code), `quantity_change` (Signed Integer), `event_type` (`RECEIPT`, `PICK`, `ADJUSTMENT`).
-  * **Ingestion Characteristics**: Partitioned to preserve inventory order per facility and SKU.
-
----
-
-## ⚡ 3. Real-Time Stream Processing: PySpark Structured Streaming
-
-The stream processing engine (`04_iceberg_stream.py`) runs PySpark 3.5 on Scala 2.12 within containerized Spark clusters.
-
-### Core Streaming Guarantees:
-1. **Dynamic Backpressure**: Configured with `maxOffsetsPerTrigger=50000` (configurable via `MAX_OFFSETS_PER_TRIGGER`) to prevent memory thrashing and executor OOMs during traffic spikes.
-2. **Exactly-Once Semantics (EOS)**: Achieved via S3 write-ahead log (WAL) checkpointing combined with Apache Iceberg's transactional atomic table commits.
-3. **Trigger Interval**: Configured at a 5-second micro-batch trigger cadence, balancing latency against Parquet file size creation.
+| Component | Idle RAM | Single Responsibility |
+| :--- | :---: | :--- |
+| **`postgres`** (`postgres:16-alpine`) | ~50 MB | Persistent JDBC version store required by Project Nessie. |
+| **`nessie`** (`projectnessie/nessie:0.77.1`) | ~384 MB | Git-like Iceberg catalog enabling isolated **Write-Audit-Publish (WAP)** branches, atomic merges, and immutable snapshot tags. |
+| **`s3`** (`chrislusf/seaweedfs`) | ~80 MB | S3-compatible object storage (`warehouse`, `checkpoints`, `landing`) with env-driven Cloudflare R2 / AWS S3 parity. |
+| **`kafka`** (`apache/kafka:3.9.1` KRaft) | ~350 MB | Real-time streaming event bus with bounded `16 MB/partition` disk cap. |
+| **`spark`** (pre-baked `apache/spark:3.5.9`) | ~2 MB | Single unified PySpark engine for Bronze streaming, Silver/Gold batch transforms, and Iceberg maintenance. |
+| **DuckDB** *(embedded Python — 0 containers)* | **0 MB** | Zero-RAM sub-second SQL queries directly over Iceberg on S3/R2 via `src/lakehouse/query/duckdb_client.py`. |
 
 ---
 
-## 🧊 4. Storage & Catalog Tier: Apache Iceberg v2 & Project Nessie
+## 2. Core Data Engineering Patterns
 
-The lakehouse tier replaces proprietary cloud data warehouses with an open, portable storage architecture.
-
-### Decoupled Components:
-* **Table Format**: **Apache Iceberg v2** format with native row-level deletion support, hidden partitioning, and schema evolution.
-* **Metadata & Catalog**: **Project Nessie** acts as a transactional Git-like catalog. Every streaming commit is recorded as an atomic snapshot on the `main` branch, enabling zero-copy branch creation, tag isolation, and instant rollbacks.
-* **Storage Protocol**: Direct **S3FileIO** (`org.apache.iceberg.aws.s3.S3FileIO`) over SeaweedFS S3 locally (`weed mini`, Apache 2.0) with env-driven Cloudflare R2 parity (`AWS_REGION=auto`, TLS enabled automatically when `S3_ENDPOINT` uses `https://`), bypassing S3A Hadoop listing bottlenecks and achieving cloud-native multi-part upload throughput.
-* **Compression**: ZSTD-compressed columnar Parquet files (compression level 7) with built-in column min/max statistics for partition and data file pruning.
-
----
-
-## 🔄 5. Processing & Serving Tier: Deduplication & Gold Marts
-
-### Transformation Workflow (`06_iceberg_transform.py` / `05_iceberg_transforms.py`)
-1. **Incremental Bronze → Silver Backfill (`06_iceberg_transform.py`)**: Uses `availableNow=True` micro-batches with unified validation rules (`schemas.py` / `normalization.py`) to deduplicate valid events and quarantine poison records into partitioned `dlq_events` tables.
-2. **Windowed Deduplication & Gold Marts (`05_iceberg_transforms.py`)**: Resolves duplicate streaming telemetry via window functions:
-   ```sql
-   ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY timestamp DESC)
-   ```
-   and merges deduplicated aggregates into Gold-tier tables (`nessie.marts.fact_sales_summary`, `nessie.marts.fact_inventory_health`) partitioned by date using watermark lookback tracking (`_pipeline_watermarks`).
-3. **Serving Engine**: **Trino 440+** directly queries Iceberg metadata without interacting with Spark, serving sub-second interactive BI queries and analytics dashboards.
-
----
-
-## 🧹 6. Lakehouse Table Maintenance & Compaction
-
-Streaming ingestion frequently results in small-file fragmentation ("small-files problem"). To guarantee sustained analytical query performance without breaking Nessie branch safety, the maintenance worker (`06_iceberg_maintenance.py`) first verifies that only the `main` reference is active in Nessie (blocking table-level GC if extra branches or tags exist) and then runs procedures in safe order:
-
-1. **Snapshot Expiration (`expire_snapshots`)**: Expires snapshots older than 24 hours (`SNAPSHOT_RETENTION_HOURS=24`) while preserving at least 10 recent snapshots (`SNAPSHOT_RETAIN_LAST=10`), protecting long-running Trino queries and time-travel.
-2. **Orphan File Cleanup (`remove_orphan_files`)**: Reclaims unreferenced physical files from S3 using a 3-day safety buffer (`ORPHAN_RETENTION_HOURS=72`).
-3. **Bin-Packing Compaction (`rewrite_data_files`)**: Merges fragmented Parquet files into optimal 128 MB blocks (`target-file-size-bytes=134217728`).
-4. **Manifest Rewriting (`rewrite_manifests`)**: Optimizes Iceberg manifest trees to reduce metadata listing overhead during Trino query planning.
+- **Strict Medallion Isolation:**
+  - **Bronze** (`jobs/bronze/stream_to_bronze.py`): One Spark JVM streams all Kafka topics into append-only Iceberg tables (`bronze.raw_ndc_catalog`, `bronze.raw_disruptions`) with S3A WAL checkpoints and `maxOffsetsPerTrigger=50000`.
+  - **Silver** (`jobs/silver/`): Owns YAML contract enforcement, additive Iceberg schema evolution, DLQ quarantine + replay, native JVM PII tokenization into `governance.pii_token_vault`, incremental Iceberg `start-snapshot-id` reads, deduplication, and hash-based **SCD Type 2** (`dim_drug_products`).
+  - **Gold** (`jobs/gold/build_disruption_marts.py`): Point-in-time SCD Type 2 join + 90-day supplier repeat-offender window powering `gold.mart_disruption_command_center`.
+- **Zero-Bad-Data Write-Audit-Publish (WAP):** Every Silver and Gold run writes to an isolated Nessie branch (`wap_<job>_<ts>`), runs declarative YAML checks (`contracts/expectations/`), and atomically merges into `main` only when 100% pass.
+- **Unified Maintenance (`jobs/maintenance/maintain_lakehouse.py`):** Runs in one Spark JVM — enforces Nessie single-branch safety (`main` only), expires snapshots (24h, retain >= 10), removes orphan files (>= 72h floor), bin-packs Bronze/DLQ/Vault, **Z-Orders** Silver & Gold (`product_ndc`, `labeler_name`/`recalling_firm`/`manufacturer_name`), and rewrites manifest trees.
+- **AI-Ready Boundary:** Immutable Nessie-tagged `gold.feat_*` Iceberg tables allow future ML/LLM workloads under `ai/` to read leak-free point-in-time features directly with zero changes to core DE pipelines.

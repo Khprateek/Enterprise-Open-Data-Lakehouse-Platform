@@ -1,0 +1,72 @@
+name: drug_disruptions
+version: "1.0.0"
+layer: silver
+table: nessie.silver.fact_disruptions
+primary_key:
+  - event_id
+partition_by: "days(event_date)"
+zorder_by:
+  - product_ndc
+  - recalling_firm
+fields:
+  - name: event_id
+    type: string
+    required: true
+  - name: source_type
+    type: string
+    required: true
+    allowed_values:
+      - SHORTAGE
+      - RECALL
+  - name: product_ndc
+    type: string
+    required: false
+  - name: generic_name
+    type: string
+    required: false
+  - name: recall_number
+    type: string
+    required: false
+  - name: status
+    type: string
+    required: true
+  - name: classification
+    type: string
+    required: false
+    allowed_values:
+      - Class I
+      - Class II
+      - Class III
+      - Shortage
+      - Not Yet Classified
+  - name: recalling_firm
+    type: string
+    required: true
+  - name: firm_address
+    type: string
+    required: false
+    pii: true
+  - name: firm_city
+    type: string
+    required: false
+  - name: firm_state
+    type: string
+    required: false
+  - name: firm_country
+    type: string
+    required: false
+  - name: reason_for_disruption
+    type: string
+    required: false
+  - name: distribution_pattern
+    type: string
+    required: false
+  - name: code_info
+    type: string
+    required: false
+  - name: event_date
+    type: date
+    required: true
+  - name: report_date
+    type: date
+    required: false

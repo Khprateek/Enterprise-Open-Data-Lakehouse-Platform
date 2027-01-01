@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "enterprise-open-data-lakehouse-platform"
-version = "1.0.0"
-description = "Enterprise Open Data Lakehouse Platform: Real-Time Streaming Ingestion, ACID Table Format & Distributed SQL Analytics"
+version = "2.1.0"
+description = "Enterprise Open Data Lakehouse Platform: Real-Time Pharmaceutical Supply Chain Disruption, Pricing & Safety Intelligence"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [
@@ -17,32 +17,19 @@ keywords = [
     "apache-spark",
     "apache-iceberg",
     "project-nessie",
+    "write-audit-publish",
     "seaweedfs",
-    "cloudflare-r2",
-    "trino",
-    "supply-chain",
-    "streaming"
-]
-classifiers = [
-    "Development Status :: 5 - Production/Stable",
-    "Intended Audience :: Developers",
-    "Intended Audience :: Information Technology",
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Topic :: Database",
-    "Topic :: System :: Distributed Computing"
+    "duckdb",
+    "openfda",
+    "pharma-supply-chain"
 ]
 dependencies = [
-    "pandas>=2.2.0",
-    "pyarrow>=16.0.0",
-    "numpy>=1.26.0",
-    "pyyaml>=6.0.0",
     "confluent-kafka>=2.3.0",
     "pyspark>=3.5.1,<3.6.0",
     "setuptools>=61.0; python_version >= '3.12'",
-    "trino>=0.328.0",
+    "duckdb>=1.1.0",
+    "requests>=2.31.0",
+    "pyyaml>=6.0.0",
     "python-dotenv>=1.0.0"
 ]
 
@@ -50,9 +37,11 @@ dependencies = [
 dev = [
     "pytest>=7.4.0",
     "pytest-cov>=4.1.0",
-    "ruff>=0.4.0",
-    "black>=24.0.0"
+    "ruff>=0.4.0"
 ]
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.ruff]
 line-length = 100
@@ -67,22 +56,11 @@ exclude = [
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B"]
-ignore = ["E501"]  # line length handled by formatter
+ignore = ["E501"]
 
 [tool.pytest.ini_options]
 minversion = "7.0"
 addopts = "-ra -q --strict-markers"
-testpaths = [
-    "tests"
-]
-python_files = [
-    "test_*.py",
-    "*_test.py",
-    "validate_dataset.py",
-    "benchmark_suite.py"
-]
-
-[tool.black]
-line-length = 100
-target-version = ['py312']
-include = '\.pyi?$'
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]

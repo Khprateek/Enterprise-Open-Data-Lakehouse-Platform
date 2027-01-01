@@ -1,0 +1,31 @@
+# Declarative Write-Audit-Publish (WAP) quality gates for Silver tables.
+# Executed against the isolated Nessie WAP branch before atomic merge to `main`.
+
+tables:
+  nessie.silver.dim_drug_products:
+    min_rows: 1
+    not_null:
+      - product_ndc
+      - generic_name
+      - labeler_name
+      - effective_from
+      - is_current
+    unique_when_current:
+      filter: "is_current = true"
+      columns:
+        - product_ndc
+
+  nessie.silver.fact_disruptions:
+    min_rows: 1
+    not_null:
+      - event_id
+      - source_type
+      - status
+      - recalling_firm
+      - event_date
+    unique:
+      - event_id
+    allowed_values:
+      source_type:
+        - SHORTAGE
+        - RECALL

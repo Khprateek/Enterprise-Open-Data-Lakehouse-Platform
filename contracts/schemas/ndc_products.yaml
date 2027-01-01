@@ -1,0 +1,61 @@
+name: ndc_products
+version: "1.0.0"
+layer: silver
+table: nessie.silver.dim_drug_products
+primary_key:
+  - product_ndc
+scd2_tracked_columns:
+  - generic_name
+  - brand_name
+  - labeler_name
+  - dosage_form
+  - route
+  - product_type
+  - marketing_category
+  - marketing_end_date
+  - active_ingredients
+  - packaging_ndcs
+  - finished
+fields:
+  - name: product_ndc
+    type: string
+    required: true
+  - name: generic_name
+    type: string
+    required: true
+  - name: brand_name
+    type: string
+    required: false
+  - name: labeler_name
+    type: string
+    required: true
+  - name: dosage_form
+    type: string
+    required: false
+  - name: route
+    type: string
+    required: false
+  - name: product_type
+    type: string
+    required: false
+  - name: marketing_category
+    type: string
+    required: false
+  - name: marketing_start_date
+    type: string
+    required: false
+  - name: marketing_end_date
+    type: string
+    required: false
+  - name: active_ingredients
+    type: string
+    required: false
+  - name: packaging_ndcs
+    type: string
+    required: false
+  - name: application_number
+    type: string
+    required: false
+  - name: finished
+    type: boolean
+    required: false

@@ -1,0 +1,19 @@
+# Declarative Write-Audit-Publish (WAP) quality gates for Gold marts.
+
+tables:
+  nessie.gold.mart_disruption_command_center:
+    min_rows: 1
+    not_null:
+      - event_id
+      - source_type
+      - manufacturer_name
+      - severity_tier
+      - event_date
+    unique:
+      - event_id
+    allowed_values:
+      severity_tier:
+        - CRITICAL
+        - HIGH
+        - MEDIUM
+        - LOW

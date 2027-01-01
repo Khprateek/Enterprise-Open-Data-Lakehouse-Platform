@@ -1,0 +1,183 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ----------------------------------------------------
+  # 1. POSTGRESQL 16 — Nessie Persistent Catalog Store (~50 MB RAM)
+  # ----------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: lakehouse-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nessie}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nessie}
+      POSTGRES_DB: nessie
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-nessie} -d nessie"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    logging: *default-logging
+
+  # ----------------------------------------------------
+  # 2. APACHE KAFKA 3.9 — KRaft Mode (Zero ZooKeeper, Bounded Disk)
+  # ----------------------------------------------------
+  kafka:
+    image: apache/kafka:3.9.1
+    container_name: lakehouse-kafka
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_LISTENERS: "INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093"
+      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka:9092,EXTERNAL://localhost:29092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "INTERNAL"
+      KAFKA_NUM_PARTITIONS: 8
+      KAFKA_DEFAULT_REPLICATION_FACTOR: 1
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+      CLUSTER_ID: "MkU3OEVBNkI4OUIxNDM2Mg=="
+      KAFKA_LOG_RETENTION_HOURS: 2
+      KAFKA_LOG_RETENTION_BYTES: 16777216
+      KAFKA_LOG_SEGMENT_BYTES: 8388608
+      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 60000
+      KAFKA_HEAP_OPTS: "-Xmx384m -Xms256m"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 8
+      start_period: 15s
+    logging: *default-logging
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    container_name: lakehouse-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for t in events.ndc_catalog events.drug_disruptions events.faers_safety events.nadac_pricing; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$t" --partitions 8 --replication-factor 1
+        done
+    restart: "no"
+    logging: *default-logging
+
+  # ----------------------------------------------------
+  # 3. SEAWEEDFS — Apache 2.0 S3 Gateway (Cloudflare R2 / AWS S3 Parity)
+  # ----------------------------------------------------
+  s3:
+    image: chrislusf/seaweedfs:latest
+    container_name: lakehouse-s3
+    environment:
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-test}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-test}
+    command:
+      - mini
+      - -dir=/data
+      - -ip=s3
+      - -ip.bind=0.0.0.0
+      - -s3.port=8333
+      - -s3.port.iceberg=0
+      - -s3.port.lance=0
+      - -mq.broker=false
+      - -master.telemetry=false
+      - -bucket=warehouse,checkpoints,landing
+    ports:
+      - "8333:8333"
+      - "12535:12535"
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8333/healthz >/dev/null && curl -sf http://localhost:9333/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+      start_period: 15s
+    logging: *default-logging
+
+  # ----------------------------------------------------
+  # 4. PROJECT NESSIE — Git-Like Iceberg Catalog (WAP Branching)
+  # ----------------------------------------------------
+  nessie:
+    image: ghcr.io/projectnessie/nessie:0.77.1
+    container_name: lakehouse-nessie
+    environment:
+      - JAVA_OPTS=-Xmx384m
+      - NESSIE_VERSION_STORE_TYPE=JDBC
+      - QUARKUS_DATASOURCE_JDBC_URL=jdbc:postgresql://postgres:5432/nessie
+      - QUARKUS_DATASOURCE_USERNAME=${POSTGRES_USER:-nessie}
+      - QUARKUS_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD:-nessie}
+    ports:
+      - "19120:19120"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:19120/api/v1/config >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 8
+      start_period: 15s
+    logging: *default-logging
+
+  # ----------------------------------------------------
+  # 5. APACHE SPARK 3.5 — Unified Compute Engine (~2 MB Idle RAM)
+  # ----------------------------------------------------
+  spark:
+    build:
+      context: ./spark
+      dockerfile: Dockerfile
+    image: lakehouse-spark:3.5.9
+    container_name: lakehouse-spark
+    environment:
+      - SPARK_ENV=cluster
+      - PYTHONPATH=/opt/lakehouse/src
+      - NESSIE_URI=${DOCKER_NESSIE_URI:-http://nessie:19120/api/v1}
+      - NESSIE_REF=${NESSIE_REF:-main}
+      - S3_ENDPOINT=${DOCKER_S3_ENDPOINT:-http://s3:8333}
+      - S3_WAREHOUSE=${S3_WAREHOUSE:-s3://warehouse}
+      - CHECKPOINT_BASE_DIR=${CHECKPOINT_BASE_DIR:-s3a://checkpoints}
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-test}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-test}
+      - KAFKA_BOOTSTRAP_SERVERS=kafka:9092
+      - PII_TOKEN_SALT=${PII_TOKEN_SALT:-dev-local-hmac-salt-change-in-prod}
+    volumes:
+      - ../src:/opt/lakehouse/src:ro
+      - ../jobs:/opt/lakehouse/jobs:ro
+      - ../contracts:/opt/lakehouse/contracts:ro
+      - ./spark/spark-defaults.conf:/opt/spark/conf/spark-defaults.conf:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      s3:
+        condition: service_healthy
+      nessie:
+        condition: service_healthy
+    command: ["sleep", "infinity"]
+    logging: *default-logging
+
+volumes:
+  postgres-data:
+  kafka-data:
+  seaweedfs-data:
