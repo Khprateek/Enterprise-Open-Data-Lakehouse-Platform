@@ -70,6 +70,8 @@ class LakehouseConfig:
     kafka_ndc_topic: str
     kafka_disruptions_topic: str
     kafka_faers_topic: str
+    kafka_nadac_topic: str
+    kafka_rxnorm_topic: str
     kafka_starting_offsets: str
     # Nessie + Iceberg
     nessie_uri: str
@@ -105,6 +107,8 @@ def get_config(env: str | None = None) -> LakehouseConfig:
         kafka_ndc_topic=os.getenv("KAFKA_NDC_TOPIC", "events.ndc_catalog"),
         kafka_disruptions_topic=os.getenv("KAFKA_DISRUPTIONS_TOPIC", "events.drug_disruptions"),
         kafka_faers_topic=os.getenv("KAFKA_FAERS_TOPIC", "events.faers_safety"),
+        kafka_nadac_topic=os.getenv("KAFKA_NADAC_TOPIC", "events.nadac_pricing"),
+        kafka_rxnorm_topic=os.getenv("KAFKA_RXNORM_TOPIC", "events.rxnorm_map"),
         kafka_starting_offsets=os.getenv("KAFKA_STARTING_OFFSETS", "earliest"),
         nessie_uri=os.getenv("NESSIE_URI", default_nessie),
         nessie_ref=os.getenv("NESSIE_REF", "main"),

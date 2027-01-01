@@ -5,9 +5,8 @@ Usage:
     python cli.py up                     # Start the 5 locked minimal containers
     python cli.py down [-v]              # Stop services (optional -v to wipe volumes)
     python cli.py status                 # Show container health
-    python cli.py load-ndc [--limit 500] # Stream live openFDA NDC catalog -> Kafka
-    python cli.py poll-disruptions       # Poll live openFDA Shortages + Recalls -> Kafka
-    python cli.py bronze                 # Unified Spark Streaming: Kafka -> Bronze (S3A WAL)
+    python cli.py ingest                 # Stream live US Gov sources -> Kafka (all|ndc|disruptions|faers|nadac|rxnorm)
+    python cli.py bronze                 # Unified Spark Streaming: 5 Kafka topics -> Bronze (S3A WAL)
     python cli.py silver                 # Run Silver SCD2 Products + Disruptions (DLQ + PII + WAP)
     python cli.py replay-dlq             # Replay recovered rows from quarantine.dlq_events -> Silver
     python cli.py gold                   # Build Gold Disruption Command Center (Nessie WAP)
@@ -71,15 +70,16 @@ def main(argv: list[str] | None = None) -> int:
     p_logs = sub.add_parser("logs", help="Follow logs for a service")
     p_logs.add_argument("service", nargs="?", default="", help="Optional service name")
 
-    p_ndc = sub.add_parser("load-ndc", help="Fetch live openFDA NDC catalog -> Kafka `events.ndc_catalog`")
-    p_ndc.add_argument("--limit", type=int, default=500, help="Number of NDC products to fetch")
-    p_ndc.add_argument("--simulate-updates", type=int, default=25, help="Emit N catalog revisions to verify SCD2")
-
-    p_poll = sub.add_parser("poll-disruptions", help="Poll live openFDA Shortages + Recalls -> Kafka")
-    p_poll.add_argument("--limit", type=int, default=200, help="Records per endpoint per poll")
-    p_poll.add_argument("--poison-rate", type=float, default=0.0, help="Optional DLQ poison pill rate (0.0-1.0)")
-    p_poll.add_argument("--continuous", action="store_true", help="Continuously poll on an interval")
-    p_poll.add_argument("--interval-sec", type=int, default=300, help="Poll interval seconds")
+    p_ingest = sub.add_parser("ingest", help="Run unified US Gov -> Kafka ingestion adapters")
+    p_ingest.add_argument(
+        "--source",
+        choices=["all", "ndc", "disruptions", "faers", "nadac", "rxnorm"],
+        default="all",
+        help="Adapter(s) to run (default: all)",
+    )
+    p_ingest.add_argument("--scale", choices=["dev", "big"], default="dev", help="Scale preset")
+    p_ingest.add_argument("--poison-rate", type=float, default=0.0, help="Optional DLQ poison rate")
+    p_ingest.add_argument("--dry-run", action="store_true", help="Fetch and normalize without Kafka")
 
     sub.add_parser("bronze", help="Unified Spark Streaming: all Kafka topics -> Iceberg Bronze (S3A WAL)")
     sub.add_parser("silver", help="Run Silver SCD2 Products + Disruptions (DLQ + PII Vault + Nessie WAP)")
@@ -103,28 +103,19 @@ def main(argv: list[str] | None = None) -> int:
         return _docker_compose("ps")
     if args.command == "logs":
         return _docker_compose("logs", "-f", *([args.service] if args.service else []))
-    if args.command == "load-ndc":
-        return _run(
-            [
-                sys.executable,
-                "sources/fda_ndc_loader.py",
-                "--limit",
-                str(args.limit),
-                "--simulate-updates",
-                str(args.simulate_updates),
-            ]
-        )
-    if args.command == "poll-disruptions":
+    if args.command == "ingest":
         cmd = [
             sys.executable,
-            "sources/fda_disruptions_poller.py",
-            "--limit",
-            str(args.limit),
+            "sources/ingest.py",
+            "--source",
+            args.source,
+            "--scale",
+            args.scale,
             "--poison-rate",
             str(args.poison_rate),
         ]
-        if args.continuous:
-            cmd.extend(["--continuous", "--interval-sec", str(args.interval_sec)])
+        if args.dry_run:
+            cmd.append("--dry-run")
         return _run(cmd)
     if args.command == "bronze":
         return _spark_submit("jobs/bronze/stream_to_bronze.py", driver_memory="2g")

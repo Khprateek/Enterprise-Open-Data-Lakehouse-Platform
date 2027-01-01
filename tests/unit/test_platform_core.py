@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yaml
 
+from jobs.bronze.stream_to_bronze import BRONZE_STREAMS
 from jobs.maintenance.maintain_lakehouse import (
     MaintenanceConfig,
     TablePolicy,
@@ -29,8 +30,11 @@ from lakehouse.catalog.nessie_wap import NessieWapClient
 from lakehouse.config import get_config, load_project_env
 from lakehouse.governance.tokenization import deterministic_token, mask_value
 from lakehouse.spark import get_spark_session
-from sources.fda_disruptions_poller import normalize_recall_record, normalize_shortage_record
-from sources.fda_ndc_loader import normalize_ndc_record
+from sources.adapters.cms_nadac import normalize_nadac_record
+from sources.adapters.openfda_disruptions import normalize_recall_record, normalize_shortage_record
+from sources.adapters.openfda_faers import normalize_faers_record
+from sources.adapters.openfda_ndc import normalize_ndc_record
+from sources.ingest import SOURCES
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -203,6 +207,49 @@ def test_openfda_normalizers_idempotency():
     assert shortage["source_type"] == "SHORTAGE"
     assert shortage["product_ndc"] == "0338-0049-04"
     assert shortage["event_date"] == "2026-01-15"
+
+    faers = normalize_faers_record(
+        {
+            "safetyreportid": "10001234",
+            "receivedate": "20260401",
+            "serious": "1",
+            "occurcountry": "US",
+            "primarysource": {"reportercountry": "US"},
+            "patient": {
+                "patientsex": "2",
+                "patientonsetage": "54",
+                "drug": [
+                    {
+                        "medicinalproduct": "IBUPROFEN",
+                        "openfda": {"product_ndc": ["0069-3060"]},
+                    }
+                ],
+                "reaction": [{"reactionmeddrapt": "Nausea"}],
+            },
+        }
+    )
+    assert faers is not None
+    assert faers["safetyreportid"] == "10001234"
+    assert faers["product_ndcs"] == ["0069-3060"]
+
+    nadac = normalize_nadac_record(
+        {
+            "NDC": "0069306075",
+            "NDC Description": "AZITHROMYCIN 250 MG TABLET",
+            "NADAC_Per_Unit": "1.245",
+            "Effective_Date": "04/01/2026",
+            "Pricing_Unit": "EA",
+            "OTC": "N",
+            "Classification_for_Rate_Setting": "G",
+        }
+    )
+    assert nadac is not None
+    assert nadac["ndc"] == "0069306075"
+    assert nadac["nadac_per_unit"] == 1.245
+    assert nadac["effective_date"] == "2026-04-01"
+
+    assert set(SOURCES.keys()) == {"ndc", "disruptions", "faers", "nadac", "rxnorm"}
+    assert len(BRONZE_STREAMS) == 5
 
 
 def test_unified_zorder_and_branch_safe_gc():

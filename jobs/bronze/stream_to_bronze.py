@@ -1,16 +1,14 @@
 """
-Unified Bronze Streaming Job (Single Spark JVM):
-  - Kafka `events.ndc_catalog`       -> `nessie.bronze.raw_ndc_catalog`
-  - Kafka `events.drug_disruptions`  -> `nessie.bronze.raw_disruptions`
-
-Pure Medallion separation: Bronze lands raw Kafka payloads untouched with S3A WAL checkpoints
-and dynamic backpressure (`MAX_OFFSETS_PER_TRIGGER=50000`).
+Config-Driven Unified Bronze Streaming Job (Single Spark JVM):
+Streams all 5 Kafka ingestion topics into immutable Iceberg Bronze tables with
+S3A Write-Ahead Log checkpoints and dynamic backpressure (`MAX_OFFSETS_PER_TRIGGER`).
 """
 
 from __future__ import annotations
 
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from pyspark.sql import SparkSession
@@ -22,8 +20,27 @@ from lakehouse.config import LakehouseConfig, get_config, load_project_env, reso
 from lakehouse.quality.dlq_router import DEFAULT_ICEBERG_TBLPROPERTIES  # noqa: E402
 from lakehouse.spark import get_spark_session  # noqa: E402
 
-BRONZE_NDC_TABLE = "nessie.bronze.raw_ndc_catalog"
-BRONZE_DISRUPTIONS_TABLE = "nessie.bronze.raw_disruptions"
+
+@dataclass(frozen=True)
+class BronzeStreamSpec:
+    config_attr: str
+    table: str
+    checkpoint_name: str
+
+
+BRONZE_STREAMS: tuple[BronzeStreamSpec, ...] = (
+    BronzeStreamSpec("kafka_ndc_topic", "nessie.bronze.raw_ndc_catalog", "bronze_raw_ndc_v1"),
+    BronzeStreamSpec(
+        "kafka_disruptions_topic",
+        "nessie.bronze.raw_disruptions",
+        "bronze_raw_disruptions_v1",
+    ),
+    BronzeStreamSpec("kafka_faers_topic", "nessie.bronze.raw_faers_safety", "bronze_raw_faers_v1"),
+    BronzeStreamSpec(
+        "kafka_nadac_topic", "nessie.bronze.raw_nadac_pricing", "bronze_raw_nadac_v1"
+    ),
+    BronzeStreamSpec("kafka_rxnorm_topic", "nessie.bronze.raw_rxnorm_map", "bronze_raw_rxnorm_v1"),
+)
 
 
 def ensure_bronze_table(spark: SparkSession, table: str) -> str:
@@ -51,12 +68,12 @@ def ensure_bronze_table(spark: SparkSession, table: str) -> str:
 def start_bronze_stream(
     spark: SparkSession,
     cfg: LakehouseConfig,
-    topic: str,
-    table: str,
-    checkpoint_name: str,
+    spec: BronzeStreamSpec,
     max_offsets: int,
 ):
-    ensure_bronze_table(spark, table)
+    topic = getattr(cfg, spec.config_attr)
+    ensure_bronze_table(spark, spec.table)
+
     df = (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", cfg.kafka_bootstrap_servers)
@@ -79,10 +96,10 @@ def start_bronze_stream(
 
     def write_batch(batch_df, _batch_id):
         if not batch_df.isEmpty():
-            batch_df.coalesce(4).write.format("iceberg").mode("append").save(table)
+            batch_df.coalesce(4).write.format("iceberg").mode("append").save(spec.table)
 
-    chkpt = f"{cfg.checkpoint_base_dir.rstrip('/')}/{checkpoint_name}"
-    print(f"[BRONZE] Streaming {topic} -> {table} (WAL checkpoint: {chkpt})")
+    chkpt = f"{cfg.checkpoint_base_dir.rstrip('/')}/{spec.checkpoint_name}"
+    print(f"[BRONZE] Streaming {topic} -> {spec.table} (WAL checkpoint: {chkpt})")
     return (
         bronze_df.writeStream.trigger(processingTime="5 seconds")
         .option("checkpointLocation", chkpt)
@@ -101,22 +118,9 @@ def main() -> None:
     spark.sparkContext.setLogLevel("WARN")
     queries = []
     try:
-        queries.append(
-            start_bronze_stream(
-                spark, cfg, cfg.kafka_ndc_topic, BRONZE_NDC_TABLE, "bronze_raw_ndc_v1", max_offsets
-            )
-        )
-        queries.append(
-            start_bronze_stream(
-                spark,
-                cfg,
-                cfg.kafka_disruptions_topic,
-                BRONZE_DISRUPTIONS_TABLE,
-                "bronze_raw_disruptions_v1",
-                max_offsets,
-            )
-        )
-        print("[BRONZE] Both Kafka -> Bronze streams running in one Spark session.")
+        for spec in BRONZE_STREAMS:
+            queries.append(start_bronze_stream(spark, cfg, spec, max_offsets))
+        print(f"[BRONZE] All {len(queries)} Kafka -> Bronze streams running in 1 Spark JVM.")
         spark.streams.awaitAnyTermination()
     except KeyboardInterrupt:
         print("\n[BRONZE] Stopping streams gracefully...")

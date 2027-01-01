@@ -1,28 +1,12 @@
-"""
-openFDA NDC Directory -> Apache Kafka (`events.ndc_catalog`).
-
-Streams real active/discontinued drug product records directly from
-`https://api.fda.gov/drug/ndc.json` into Kafka with idempotent LZ4 delivery.
-Downstream PySpark detects attribute changes via SHA-256 `record_hash` and
-maintains SCD Type 2 history in `nessie.silver.dim_drug_products`.
-"""
+"""Adapter 1 (Keyless): openFDA NDC Directory -> Kafka `events.ndc_catalog`."""
 
 from __future__ import annotations
 
-import argparse
-import json
-import sys
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
-import requests
-from confluent_kafka import Producer
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_ROOT / "src"))
-
-from lakehouse.config import get_config, load_project_env  # noqa: E402
+from lakehouse.config import LakehouseConfig
+from sources.common import KafkaJsonPublisher, build_http_session
 
 OPENFDA_NDC_URL = "https://api.fda.gov/drug/ndc.json"
 
@@ -73,7 +57,7 @@ def normalize_ndc_record(raw: dict[str, Any], change_op: str = "UPSERT") -> dict
 
 
 def fetch_ndc_products(limit: int = 500, api_key: str = "") -> list[dict[str, Any]]:
-    """Paginate through openFDA /drug/ndc.json up to `limit` clean normalized records."""
+    session = build_http_session()
     records: list[dict[str, Any]] = []
     seen_ndcs: set[str] = set()
     page_size = min(1000, max(1, limit))
@@ -83,7 +67,7 @@ def fetch_ndc_products(limit: int = 500, api_key: str = "") -> list[dict[str, An
         params: dict[str, Any] = {"limit": min(page_size, limit - len(records)), "skip": skip}
         if api_key:
             params["api_key"] = api_key
-        resp = requests.get(OPENFDA_NDC_URL, params=params, timeout=30)
+        resp = session.get(OPENFDA_NDC_URL, params=params, timeout=30)
         resp.raise_for_status()
         batch = resp.json().get("results", [])
         if not batch:
@@ -96,78 +80,35 @@ def fetch_ndc_products(limit: int = 500, api_key: str = "") -> list[dict[str, An
         skip += len(batch)
         if len(batch) < params["limit"]:
             break
-
     return records[:limit]
 
 
-def publish_ndc_events(records: list[dict[str, Any]], bootstrap_servers: str, topic: str) -> int:
-    """Publish normalized NDC catalog events directly into Kafka with idempotence + LZ4."""
-    producer = Producer(
-        {
-            "bootstrap.servers": bootstrap_servers,
-            "enable.idempotence": True,
-            "compression.type": "lz4",
-            "linger.ms": 5,
-            "batch.num.messages": 1000,
-        }
-    )
+def fetch_and_publish(
+    publisher: KafkaJsonPublisher | None,
+    cfg: LakehouseConfig,
+    limit: int = 500,
+    simulate_updates: int = 25,
+    dry_run: bool = False,
+) -> tuple[int, int]:
+    """Fetch openFDA NDC products and publish directly to `events.ndc_catalog`."""
+    records = fetch_ndc_products(limit=limit, api_key=cfg.openfda_api_key)
+    if dry_run or publisher is None:
+        return len(records), 0
+
     for row in records:
-        producer.produce(
-            topic,
-            key=row["product_ndc"].encode("utf-8"),
-            value=json.dumps(row).encode("utf-8"),
-        )
-        producer.poll(0)
+        publisher.publish(row, key=row["product_ndc"], topic=cfg.kafka_ndc_topic)
 
-    remaining = producer.flush(timeout=15)
-    if remaining > 0:
-        raise RuntimeError(f"Kafka flush timed out with {remaining} undelivered NDC events")
-    return len(records)
-
-
-def main() -> int:
-    load_project_env()
-    cfg = get_config()
-
-    parser = argparse.ArgumentParser(description="Fetch live openFDA NDC catalog -> Kafka")
-    parser.add_argument("--limit", type=int, default=500, help="Number of real NDC products to load")
-    parser.add_argument(
-        "--simulate-updates",
-        type=int,
-        default=0,
-        help="Emit N realistic catalog revisions after initial load to exercise SCD Type 2",
-    )
-    parser.add_argument("--dry-run", action="store_true", help="Print sample JSON without publishing")
-    args = parser.parse_args()
-
-    print(f"[NDC] Fetching up to {args.limit} real drug products from {OPENFDA_NDC_URL}...")
-    records = fetch_ndc_products(limit=args.limit, api_key=cfg.openfda_api_key)
-    print(f"[NDC] Normalized {len(records)} real openFDA NDC products.")
-
-    if args.dry_run:
-        print(json.dumps(records[:2], indent=2))
-        return 0
-
-    sent = publish_ndc_events(records, cfg.kafka_bootstrap_servers, cfg.kafka_ndc_topic)
-    print(f"[NDC] Published {sent} catalog events -> {cfg.kafka_ndc_topic} ({cfg.kafka_bootstrap_servers}).")
-
-    if args.simulate_updates > 0 and records:
+    sent = len(records)
+    if simulate_updates > 0 and records:
         now_iso = datetime.now(timezone.utc).isoformat()
-        sample = records[: min(args.simulate_updates, len(records))]
-        mutated = [
-            {
+        for row in records[: min(simulate_updates, len(records))]:
+            mutated = {
                 **row,
                 "marketing_end_date": row["marketing_end_date"] or "20271231",
                 "marketing_category": f"{row['marketing_category'] or 'NDA'} [REV]",
                 "event_ts": now_iso,
             }
-            for row in sample
-        ]
-        sent_upd = publish_ndc_events(mutated, cfg.kafka_bootstrap_servers, cfg.kafka_ndc_topic)
-        print(f"[NDC] Published {sent_upd} catalog revision events for SCD Type 2 versioning.")
+            publisher.publish(mutated, key=mutated["product_ndc"], topic=cfg.kafka_ndc_topic)
+            sent += 1
 
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    return sent, 0

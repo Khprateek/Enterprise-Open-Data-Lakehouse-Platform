@@ -51,12 +51,11 @@ pip install -e ".[dev]"
 # 2. Start the 5 locked minimal containers
 python cli.py up
 
-# 3. Start unified Bronze S3-WAL streaming (1 terminal for all topics)
+# 3. Start unified Bronze S3-WAL streaming (1 Spark JVM for all 5 topics)
 python cli.py bronze
 
-# 4. Stream live US Gov openFDA data (keyless)
-python cli.py load-ndc --limit 500 --simulate-updates 25
-python cli.py poll-disruptions --limit 200 --poison-rate 0.05
+# 4. Stream all 5 live keyless US Gov sources -> Kafka
+python cli.py ingest --source all --scale dev --poison-rate 0.05
 
 # 5. Materialize Silver (SCD2 + DLQ + PII Vault + WAP) & Gold (WAP)
 python cli.py silver

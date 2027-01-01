@@ -62,8 +62,9 @@ conf/spark/winutils/
 *.exe
 *.dll
 
-# Runtime telemetry & metrics dumps
+# Runtime telemetry & ingestion watermarks
 **/metrics_iceberg.json
+.ingest_state.json
 
 # Automated tests, benchmarks & coverage
 .pytest_cache/

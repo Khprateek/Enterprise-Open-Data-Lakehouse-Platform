@@ -1,3 +1,5 @@
+name: enterprise-open-data-lakehouse-platform
+
 x-logging: &default-logging
   driver: "json-file"
   options:
@@ -11,6 +13,7 @@ services:
   postgres:
     image: postgres:16-alpine
     container_name: lakehouse-postgres
+    hostname: postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-nessie}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nessie}
@@ -30,6 +33,7 @@ services:
   kafka:
     image: apache/kafka:3.9.1
     container_name: lakehouse-kafka
+    hostname: kafka
     ports:
       - "9092:9092"
       - "29092:29092"
@@ -74,7 +78,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        for t in events.ndc_catalog events.drug_disruptions events.faers_safety events.nadac_pricing; do
+        for t in events.ndc_catalog events.drug_disruptions events.faers_safety events.nadac_pricing events.rxnorm_map; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic "$$t" --partitions 8 --replication-factor 1
         done
     restart: "no"
@@ -86,6 +90,7 @@ services:
   s3:
     image: chrislusf/seaweedfs:latest
     container_name: lakehouse-s3
+    hostname: s3
     environment:
       - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-test}
       - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-test}
@@ -119,6 +124,7 @@ services:
   nessie:
     image: ghcr.io/projectnessie/nessie:0.77.1
     container_name: lakehouse-nessie
+    hostname: nessie
     environment:
       - JAVA_OPTS=-Xmx384m
       - NESSIE_VERSION_STORE_TYPE=JDBC
@@ -147,6 +153,7 @@ services:
       dockerfile: Dockerfile
     image: lakehouse-spark:3.5.9
     container_name: lakehouse-spark
+    hostname: spark
     environment:
       - SPARK_ENV=cluster
       - PYTHONPATH=/opt/lakehouse/src
