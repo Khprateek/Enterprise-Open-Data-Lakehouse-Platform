@@ -28,7 +28,7 @@ from pyspark.sql.types import BooleanType, StringType, StructField, StructType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
-from lakehouse.catalog.contracts import load_schema_contract  # noqa: E402
+from lakehouse.catalog.contracts import ensure_iceberg_columns, load_schema_contract  # noqa: E402
 from lakehouse.catalog.nessie_wap import NessieWapClient  # noqa: E402
 from lakehouse.config import get_config, load_project_env, resolve_spark_env  # noqa: E402
 from lakehouse.quality.dlq_router import DEFAULT_ICEBERG_TBLPROPERTIES  # noqa: E402
@@ -39,6 +39,7 @@ from lakehouse.state.watermarks import (  # noqa: E402
     get_latest_iceberg_snapshot_id,
     get_watermark,
 )
+from lakehouse.transforms.ndc import ndc_to_product_9_col, ndc_to_product_9_sql  # noqa: E402
 
 BRONZE_NDC_TABLE = "nessie.bronze.raw_ndc_catalog"
 SILVER_DIM_TABLE = "nessie.silver.dim_drug_products"
@@ -72,6 +73,7 @@ def ensure_silver_products_table(spark: SparkSession) -> str:
         f"""
         CREATE TABLE IF NOT EXISTS {SILVER_DIM_TABLE} (
             product_ndc STRING,
+            product_ndc_9 STRING,
             generic_name STRING,
             brand_name STRING,
             labeler_name STRING,
@@ -97,6 +99,7 @@ def ensure_silver_products_table(spark: SparkSession) -> str:
         )
         """
     )
+    ensure_iceberg_columns(spark, SILVER_DIM_TABLE, [("product_ndc_9", "STRING")])
     return SILVER_DIM_TABLE
 
 
@@ -110,6 +113,7 @@ def extract_latest_ndc_changes(raw_df: DataFrame, tracked_cols: tuple[str, ...])
         )
         .select(
             col("d.product_ndc").alias("product_ndc"),
+            ndc_to_product_9_col("d.product_ndc").alias("product_ndc_9"),
             col("d.generic_name").alias("generic_name"),
             col("d.brand_name").alias("brand_name"),
             col("d.labeler_name").alias("labeler_name"),
@@ -186,12 +190,12 @@ def apply_scd2_merge(spark: SparkSession, changes_df: DataFrame, target_table: s
             t.is_current = false,
             t.is_deleted = CASE WHEN src.change_op = 'DELETE' THEN true ELSE t.is_deleted END
         WHEN NOT MATCHED THEN INSERT (
-            product_ndc, generic_name, brand_name, labeler_name, dosage_form, route,
+            product_ndc, product_ndc_9, generic_name, brand_name, labeler_name, dosage_form, route,
             product_type, marketing_category, marketing_start_date, marketing_end_date,
             active_ingredients, packaging_ndcs, application_number, finished,
             record_hash, effective_from, effective_to, is_current, is_deleted
         ) VALUES (
-            src.product_ndc, src.generic_name, src.brand_name, src.labeler_name,
+            src.product_ndc, src.product_ndc_9, src.generic_name, src.brand_name, src.labeler_name,
             src.dosage_form, src.route, src.product_type, src.marketing_category,
             src.marketing_start_date, src.marketing_end_date, src.active_ingredients,
             src.packaging_ndcs, src.application_number, src.finished,
@@ -202,7 +206,7 @@ def apply_scd2_merge(spark: SparkSession, changes_df: DataFrame, target_table: s
     )
 
 
-def run_job(spark: SparkSession) -> bool:
+def run_job(spark: SparkSession, force: bool = False) -> bool:
     contract = load_schema_contract("ndc_products")
     ensure_silver_products_table(spark)
 
@@ -215,11 +219,11 @@ def run_job(spark: SparkSession) -> bool:
         return False
 
     wm = get_watermark(spark, PIPELINE_NAME)
-    if wm and wm.last_snapshot_id == latest_snap:
+    if not force and wm and wm.last_snapshot_id == latest_snap:
         print(f"[SILVER-SCD2] Already up to date at snapshot {latest_snap}.")
         return False
 
-    if wm and wm.last_snapshot_id is not None:
+    if not force and wm and wm.last_snapshot_id is not None:
         raw_df = (
             spark.read.format("iceberg")
             .option("start-snapshot-id", str(wm.last_snapshot_id))
@@ -235,6 +239,14 @@ def run_job(spark: SparkSession) -> bool:
         return False
 
     apply_scd2_merge(spark, changes_df, SILVER_DIM_TABLE)
+    if force:
+        spark.sql(
+            f"""
+            UPDATE {SILVER_DIM_TABLE}
+            SET product_ndc_9 = {ndc_to_product_9_sql("product_ndc")}
+            WHERE product_ndc_9 IS NULL AND product_ndc IS NOT NULL
+            """
+        )
     advance_watermark(spark, PIPELINE_NAME, last_snapshot_id=latest_snap)
     return True
 

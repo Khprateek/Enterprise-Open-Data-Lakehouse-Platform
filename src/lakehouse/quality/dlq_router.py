@@ -3,7 +3,16 @@
 from __future__ import annotations
 
 from pyspark.sql import Column, DataFrame, SparkSession
-from pyspark.sql.functions import col, current_timestamp, from_json, lit, to_date, trim, when
+from pyspark.sql.functions import (
+    coalesce,
+    col,
+    current_timestamp,
+    from_json,
+    lit,
+    to_date,
+    trim,
+    when,
+)
 
 from ..catalog.contracts import SchemaContract
 
@@ -59,15 +68,17 @@ def build_contract_error_expr(contract: SchemaContract, struct_alias: str = "d")
                     lit(f"MISSING_{field.name.upper()}"),
                 )
             elif field.type_name == "date":
+                parsed_date = coalesce(to_date(f_col), to_date(f_col, "yyyyMMdd"))
                 expr = expr.when(
-                    f_col.isNull() | to_date(f_col).isNull(),
+                    f_col.isNull() | parsed_date.isNull(),
                     lit(f"INVALID_DATE_{field.name.upper()}"),
                 )
             else:
                 expr = expr.when(f_col.isNull(), lit(f"MISSING_{field.name.upper()}"))
         elif field.type_name == "date":
+            parsed_date = coalesce(to_date(f_col), to_date(f_col, "yyyyMMdd"))
             expr = expr.when(
-                f_col.isNotNull() & (trim(f_col) != "") & to_date(f_col).isNull(),
+                f_col.isNotNull() & (trim(f_col) != "") & parsed_date.isNull(),
                 lit(f"INVALID_DATE_{field.name.upper()}"),
             )
 

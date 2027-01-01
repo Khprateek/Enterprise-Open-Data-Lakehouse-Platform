@@ -14,12 +14,14 @@ import yaml
 
 from jobs.bronze.stream_to_bronze import BRONZE_STREAMS
 from jobs.maintenance.maintain_lakehouse import (
+    TABLE_POLICIES,
     MaintenanceConfig,
     TablePolicy,
     build_maintenance_statements,
     check_nessie_single_branch_safe,
     run_maintenance,
 )
+from jobs.maintenance.run_gdpr_erasure import execute_gdpr_erasure, resolve_target_token
 from lakehouse.catalog.contracts import (
     FieldContract,
     SchemaContract,
@@ -30,6 +32,7 @@ from lakehouse.catalog.nessie_wap import NessieWapClient
 from lakehouse.config import get_config, load_project_env
 from lakehouse.governance.tokenization import deterministic_token, mask_value
 from lakehouse.spark import get_spark_session
+from lakehouse.transforms.ndc import normalize_ndc_9, normalize_ndc_11
 from sources.adapters.cms_nadac import normalize_nadac_record
 from sources.adapters.openfda_disruptions import normalize_recall_record, normalize_shortage_record
 from sources.adapters.openfda_faers import normalize_faers_record
@@ -73,6 +76,8 @@ def test_config_and_r2_tls_spark_session():
     assert set_calls["spark.sql.catalog.nessie.ref"] == "wap_test_01"
     assert set_calls["spark.sql.catalog.nessie.io-impl"] == "org.apache.iceberg.aws.s3.S3FileIO"
     assert set_calls["spark.hadoop.fs.s3a.connection.ssl.enabled"] == "true"
+    assert set_calls["spark.hadoop.fs.s3.impl"] == "org.apache.hadoop.fs.s3a.S3AFileSystem"
+    assert set_calls["spark.sql.extensions"].endswith("IcebergSparkSessionExtensions")
 
 
 def test_load_project_env_preserves_existing_vars():
@@ -313,3 +318,68 @@ def test_locked_5_container_docker_topology():
         assert forbidden not in compose_raw.lower()
     assert "org.apache.spark.deploy.master.Master" not in compose_raw
     assert (PROJECT_ROOT / "DECISIONS.md").is_file()
+
+
+def test_new_silver_contracts_gdpr_and_maintenance_coverage():
+    faers = load_schema_contract("faers_safety")
+    nadac = load_schema_contract("nadac_pricing")
+    rxnorm = load_schema_contract("rxnorm_map")
+
+    assert faers.pii_fields() == ["patient_onset_age"]
+    assert "nadac_per_unit" in nadac.scd2_tracked_columns
+    assert "source_ndc" in rxnorm.primary_key
+
+    tok = resolve_target_token(None, "54", "salt-123")
+    assert tok == deterministic_token("54", "salt-123")
+    assert resolve_target_token("tok_custom", None, "salt-123") == "tok_custom"
+    with pytest.raises(ValueError):
+        resolve_target_token(None, "   ", "salt-123")
+
+    spark = MagicMock()
+    spark.catalog.tableExists.return_value = True
+    scrubbed = execute_gdpr_erasure(
+        spark,
+        tok,
+        targets=(("nessie.silver.fact_safety_events", "patient_onset_age_token"),),
+    )
+    assert scrubbed == ["nessie.silver.fact_safety_events.patient_onset_age_token"]
+    executed_sql = "\n".join(c.args[0] for c in spark.sql.call_args_list)
+    assert "DELETE FROM nessie.governance.pii_token_vault" in executed_sql
+    assert "UPDATE nessie.silver.fact_safety_events SET patient_onset_age_token = NULL" in executed_sql
+    assert "INSERT INTO nessie.governance.gdpr_erasure_audit" in executed_sql
+
+    policy_tables = {p.table for p in TABLE_POLICIES}
+    for required_table in (
+        "nessie.silver.fact_safety_events",
+        "nessie.silver.dim_drug_pricing",
+        "nessie.silver.dim_rxnorm_map",
+        "nessie.gold.mart_safety_early_warning",
+        "nessie.gold.mart_shortage_price_impact",
+        "nessie.gold.mart_substitute_recommender",
+    ):
+        assert required_table in policy_tables
+
+
+def test_hipaa_ndc11_and_ndc9_conformance():
+    # Official FDA 10-digit -> HIPAA 11-digit (5-4-2) rules
+    assert normalize_ndc_11("0003-0893-21") == "00003089321"  # 4-4-2
+    assert normalize_ndc_11("11534-176-01") == "11534017601"  # 5-3-2
+    assert normalize_ndc_11("11523-8259-3") == "11523825903"  # 5-4-1
+    assert normalize_ndc_11("00003-0893-21") == "00003089321"  # 5-4-2
+    assert normalize_ndc_11("00054063905") == "00054063905"  # 11-digit CMS NADAC
+    assert normalize_ndc_11("0069306075") == "00069306075"  # 10-digit unhyphenated
+    # 2-segment FDA product codes must NOT fabricate a package code
+    assert normalize_ndc_11("0116-1060") is None
+    assert normalize_ndc_11("63323-760") is None
+    assert normalize_ndc_11("bad-ndc") is None
+    assert normalize_ndc_11(None) is None
+
+    # 9-digit product keys (5-4) align FDA product codes with CMS 11-digit package codes
+    assert normalize_ndc_9("0003-0893-21") == "000030893"
+    assert normalize_ndc_9("00003089321") == "000030893"
+    assert normalize_ndc_9("0003-0893") == "000030893"  # 4-4
+    assert normalize_ndc_9("63323-760") == "633230760"  # 5-3
+    assert normalize_ndc_9("11523-8259") == "115238259"  # 5-4
+    assert normalize_ndc_9("000540639") == "000540639"  # 9-digit
+    assert normalize_ndc_9("  ") is None
+

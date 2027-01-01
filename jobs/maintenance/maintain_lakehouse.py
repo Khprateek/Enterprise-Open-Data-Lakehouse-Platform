@@ -70,14 +70,35 @@ class MaintenanceConfig:
 TABLE_POLICIES: tuple[TablePolicy, ...] = (
     TablePolicy("nessie.bronze.raw_ndc_catalog"),
     TablePolicy("nessie.bronze.raw_disruptions"),
+    TablePolicy("nessie.bronze.raw_faers_safety"),
+    TablePolicy("nessie.bronze.raw_nadac_pricing"),
+    TablePolicy("nessie.bronze.raw_rxnorm_map"),
     TablePolicy("nessie.quarantine.dlq_events"),
     TablePolicy("nessie.governance.pii_token_vault"),
+    TablePolicy("nessie.governance.gdpr_erasure_audit"),
     TablePolicy("nessie.ops._pipeline_watermarks"),
     TablePolicy("nessie.silver.dim_drug_products", zorder_columns=("product_ndc", "labeler_name")),
     TablePolicy("nessie.silver.fact_disruptions", zorder_columns=("product_ndc", "recalling_firm")),
     TablePolicy(
+        "nessie.silver.fact_safety_events", zorder_columns=("primary_product_ndc", "occur_country")
+    ),
+    TablePolicy("nessie.silver.dim_drug_pricing", zorder_columns=("ndc", "effective_from")),
+    TablePolicy("nessie.silver.dim_rxnorm_map", zorder_columns=("rxcui", "source_ndc")),
+    TablePolicy(
         "nessie.gold.mart_disruption_command_center",
         zorder_columns=("product_ndc", "manufacturer_name"),
+    ),
+    TablePolicy(
+        "nessie.gold.mart_safety_early_warning",
+        zorder_columns=("risk_signal_level", "drug_key"),
+    ),
+    TablePolicy(
+        "nessie.gold.mart_shortage_price_impact",
+        zorder_columns=("price_alert_tier", "ndc"),
+    ),
+    TablePolicy(
+        "nessie.gold.mart_substitute_recommender",
+        zorder_columns=("source_ndc", "rxcui"),
     ),
 )
 

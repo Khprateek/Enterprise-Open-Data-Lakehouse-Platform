@@ -17,3 +17,46 @@ tables:
         - HIGH
         - MEDIUM
         - LOW
+
+  nessie.gold.mart_safety_early_warning:
+    min_rows: 1
+    not_null:
+      - drug_key
+      - total_reports
+      - serious_reports
+      - death_reports
+      - risk_signal_level
+    unique:
+      - drug_key
+    allowed_values:
+      risk_signal_level:
+        - CRITICAL
+        - ELEVATED
+        - WATCH
+        - BASELINE
+
+  nessie.gold.mart_shortage_price_impact:
+    min_rows: 1
+    not_null:
+      - ndc
+      - current_nadac_per_unit
+      - price_alert_tier
+    unique:
+      - ndc
+    allowed_values:
+      price_alert_tier:
+        - SPIKE_UNDER_SHORTAGE
+        - SHORTAGE_MONITOR
+        - PRICE_DRIFT
+        - STABLE
+
+  nessie.gold.mart_substitute_recommender:
+    min_rows: 1
+    not_null:
+      - source_ndc
+      - rxcui
+      - candidate_ndc
+      - recommendation_rank
+    unique:
+      - source_ndc
+      - candidate_ndc

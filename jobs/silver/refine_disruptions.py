@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from lakehouse.catalog.contracts import (  # noqa: E402
     SchemaContract,
+    ensure_iceberg_columns,
     evolve_iceberg_table_additive,
     load_schema_contract,
 )
@@ -44,6 +45,7 @@ from lakehouse.state.watermarks import (  # noqa: E402
     get_latest_iceberg_snapshot_id,
     get_watermark,
 )
+from lakehouse.transforms.ndc import ndc_to_hipaa_11_col, ndc_to_product_9_col  # noqa: E402
 
 BRONZE_DISRUPTIONS_TABLE = "nessie.bronze.raw_disruptions"
 SILVER_DISRUPTIONS_TABLE = "nessie.silver.fact_disruptions"
@@ -58,6 +60,8 @@ def ensure_silver_disruptions_table(spark: SparkSession) -> str:
             event_id STRING,
             source_type STRING,
             product_ndc STRING,
+            ndc_11 STRING,
+            ndc_9 STRING,
             generic_name STRING,
             recall_number STRING,
             status STRING,
@@ -81,6 +85,11 @@ def ensure_silver_disruptions_table(spark: SparkSession) -> str:
         )
         """
     )
+    ensure_iceberg_columns(
+        spark,
+        SILVER_DISRUPTIONS_TABLE,
+        [("ndc_11", "STRING"), ("ndc_9", "STRING")],
+    )
     return SILVER_DISRUPTIONS_TABLE
 
 
@@ -93,6 +102,8 @@ def project_silver_disruptions(valid_df: DataFrame, pii_salt: str) -> DataFrame:
         col("d.event_id").alias("event_id"),
         col("d.source_type").alias("source_type"),
         col("d.product_ndc").alias("product_ndc"),
+        ndc_to_hipaa_11_col("d.product_ndc").alias("ndc_11"),
+        ndc_to_product_9_col("d.product_ndc").alias("ndc_9"),
         col("d.generic_name").alias("generic_name"),
         col("d.recall_number").alias("recall_number"),
         col("d.status").alias("status"),
@@ -125,6 +136,8 @@ def merge_silver_disruptions(spark: SparkSession, silver_df: DataFrame, target_t
         WHEN MATCHED THEN UPDATE SET
             source_type = s.source_type,
             product_ndc = s.product_ndc,
+            ndc_11 = s.ndc_11,
+            ndc_9 = s.ndc_9,
             generic_name = s.generic_name,
             recall_number = s.recall_number,
             status = s.status,
@@ -141,12 +154,12 @@ def merge_silver_disruptions(spark: SparkSession, silver_df: DataFrame, target_t
             report_date = s.report_date,
             transformed_at = s.transformed_at
         WHEN NOT MATCHED THEN INSERT (
-            event_id, source_type, product_ndc, generic_name, recall_number, status,
+            event_id, source_type, product_ndc, ndc_11, ndc_9, generic_name, recall_number, status,
             classification, recalling_firm, firm_address_token, firm_city, firm_state,
             firm_country, reason_for_disruption, distribution_pattern, code_info,
             event_date, report_date, ingested_at, transformed_at
         ) VALUES (
-            s.event_id, s.source_type, s.product_ndc, s.generic_name, s.recall_number, s.status,
+            s.event_id, s.source_type, s.product_ndc, s.ndc_11, s.ndc_9, s.generic_name, s.recall_number, s.status,
             s.classification, s.recalling_firm, s.firm_address_token, s.firm_city, s.firm_state,
             s.firm_country, s.reason_for_disruption, s.distribution_pattern, s.code_info,
             s.event_date, s.report_date, s.ingested_at, s.transformed_at
@@ -166,7 +179,7 @@ def route_to_dlq(spark: SparkSession, dlq_df: DataFrame, contract: SchemaContrac
     return cnt
 
 
-def run_job(spark: SparkSession, pii_salt: str) -> bool:
+def run_job(spark: SparkSession, pii_salt: str, force: bool = False) -> bool:
     contract = load_schema_contract("drug_disruptions")
     ensure_silver_disruptions_table(spark)
     ensure_dlq_table(spark)
@@ -184,11 +197,11 @@ def run_job(spark: SparkSession, pii_salt: str) -> bool:
         return False
 
     wm = get_watermark(spark, PIPELINE_NAME)
-    if wm and wm.last_snapshot_id == latest_snap:
+    if not force and wm and wm.last_snapshot_id == latest_snap:
         print(f"[SILVER-DISRUPTIONS] Already up to date at snapshot {latest_snap}.")
         return False
 
-    if wm and wm.last_snapshot_id is not None:
+    if not force and wm and wm.last_snapshot_id is not None:
         raw_df = (
             spark.read.format("iceberg")
             .option("start-snapshot-id", str(wm.last_snapshot_id))

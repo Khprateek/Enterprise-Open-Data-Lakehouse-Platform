@@ -1,0 +1,48 @@
+name: faers_safety
+version: "1.0.0"
+layer: silver
+table: nessie.silver.fact_safety_events
+primary_key:
+  - safetyreportid
+partition_by: "days(receive_date)"
+zorder_by:
+  - primary_product_ndc
+  - occur_country
+fields:
+  - name: safetyreportid
+    type: string
+    required: true
+  - name: receivedate
+    type: date
+    required: false
+  - name: serious
+    type: string
+    required: false
+  - name: seriousness_death
+    type: string
+    required: false
+  - name: seriousness_hospitalization
+    type: string
+    required: false
+  - name: occur_country
+    type: string
+    required: false
+  - name: reporter_country
+    type: string
+    required: false
+  - name: patient_sex
+    type: string
+    required: false
+  - name: patient_onset_age
+    type: string
+    required: false
+    pii: true
+  - name: product_ndcs
+    type: "array<string>"
+    required: false
+  - name: medicinal_products
+    type: "array<string>"
+    required: false
+  - name: reactions
+    type: "array<string>"
+    required: false

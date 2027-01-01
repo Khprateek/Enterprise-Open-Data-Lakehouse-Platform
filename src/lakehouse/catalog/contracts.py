@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 from pyspark.sql import SparkSession
 from pyspark.sql.types import (
+    ArrayType,
     BooleanType,
     DateType,
     DoubleType,
@@ -30,6 +31,7 @@ _TYPE_MAP = {
     "boolean": BooleanType(),
     "date": DateType(),
     "timestamp": TimestampType(),
+    "array<string>": ArrayType(StringType()),
 }
 
 _SQL_TYPE_MAP = {
@@ -40,6 +42,7 @@ _SQL_TYPE_MAP = {
     "boolean": "BOOLEAN",
     "date": "DATE",
     "timestamp": "TIMESTAMP",
+    "array<string>": "ARRAY<STRING>",
 }
 
 
@@ -136,6 +139,21 @@ def evolve_iceberg_table_additive(
                     f"cannot add required column {col_name!r} without backfill."
                 )
             sql_type = "STRING" if f.pii else _SQL_TYPE_MAP[f.type_name]
+            spark.sql(f"ALTER TABLE {table} ADD COLUMNS ({col_name} {sql_type})")
+            added.append(col_name)
+    return added
+
+
+def ensure_iceberg_columns(
+    spark: SparkSession, table: str, columns: list[tuple[str, str]]
+) -> list[str]:
+    """Safely add derived/conformed columns to an existing Iceberg table if missing."""
+    if not spark.catalog.tableExists(table):
+        return []
+    existing = {field.name.lower() for field in spark.table(table).schema}
+    added: list[str] = []
+    for col_name, sql_type in columns:
+        if col_name.lower() not in existing:
             spark.sql(f"ALTER TABLE {table} ADD COLUMNS ({col_name} {sql_type})")
             added.append(col_name)
     return added

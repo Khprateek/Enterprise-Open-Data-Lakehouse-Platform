@@ -1,0 +1,42 @@
+name: nadac_pricing
+version: "1.0.0"
+layer: silver
+table: nessie.silver.dim_drug_pricing
+primary_key:
+  - ndc
+partition_by: "bucket(8, ndc)"
+zorder_by:
+  - ndc
+  - effective_from
+scd2_tracked_columns:
+  - ndc_description
+  - nadac_per_unit
+  - pricing_unit
+  - pharmacy_type_indicator
+  - otc
+  - classification_for_rate_setting
+fields:
+  - name: ndc
+    type: string
+    required: true
+  - name: ndc_description
+    type: string
+    required: false
+  - name: nadac_per_unit
+    type: double
+    required: true
+  - name: effective_date
+    type: date
+    required: true
+  - name: pricing_unit
+    type: string
+    required: false
+  - name: pharmacy_type_indicator
+    type: string
+    required: false
+  - name: otc
+    type: string
+    required: false
+  - name: classification_for_rate_setting
+    type: string
+    required: false

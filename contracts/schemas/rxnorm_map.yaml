@@ -1,0 +1,28 @@
+name: rxnorm_map
+version: "1.0.0"
+layer: silver
+table: nessie.silver.dim_rxnorm_map
+primary_key:
+  - source_ndc
+zorder_by:
+  - rxcui
+  - source_ndc
+fields:
+  - name: source_ndc
+    type: string
+    required: true
+  - name: rxcui
+    type: string
+    required: true
+  - name: ndc_status
+    type: string
+    required: false
+  - name: concept_name
+    type: string
+    required: false
+  - name: related_ndcs
+    type: "array<string>"
+    required: false
+  - name: fetched_at
+    type: timestamp
+    required: false

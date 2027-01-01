@@ -54,10 +54,11 @@ def get_spark_session(
     )
 
     # Apache Iceberg + Project Nessie Catalog
+    # Register Nessie BEFORE Iceberg so Iceberg's ExtendedParser stays outermost for Z-Order sort_order parsing
     conf.set(
         "spark.sql.extensions",
-        "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions,"
-        "org.projectnessie.spark.extensions.NessieSparkSessionExtensions",
+        "org.projectnessie.spark.extensions.NessieSparkSessionExtensions,"
+        "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
     )
     conf.set("spark.sql.catalog.nessie", "org.apache.iceberg.spark.SparkCatalog")
     conf.set("spark.sql.catalog.nessie.catalog-impl", "org.apache.iceberg.nessie.NessieCatalog")
@@ -77,7 +78,7 @@ def get_spark_session(
     conf.set("spark.sql.catalog.nessie.table-default.write.parquet.compression-codec", "zstd")
     conf.set("spark.sql.catalog.nessie.table-default.write.parquet.compression-level", "7")
 
-    # S3A FileSystem for Structured Streaming WAL Checkpoints
+    # S3A FileSystem for Structured Streaming WAL Checkpoints & Iceberg remove_orphan_files (`s3://`)
     ssl_enabled = "true" if cfg.s3_endpoint.lower().startswith("https://") else "false"
     conf.set("spark.hadoop.fs.s3a.endpoint", cfg.s3_endpoint)
     conf.set("spark.hadoop.fs.s3a.endpoint.region", cfg.aws_region)
@@ -86,6 +87,7 @@ def get_spark_session(
     conf.set("spark.hadoop.fs.s3a.path.style.access", "true")
     conf.set("spark.hadoop.fs.s3a.connection.ssl.enabled", ssl_enabled)
     conf.set("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
+    conf.set("spark.hadoop.fs.s3.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
 
     if extra_conf:
         for k, v in extra_conf.items():

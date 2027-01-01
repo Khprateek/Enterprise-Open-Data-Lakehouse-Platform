@@ -119,11 +119,11 @@ def build_gold_merge_sql(
                     ) AS _dim_rank
                 FROM {disruptions_table} d
                 LEFT JOIN {products_table} p
-                    ON d.product_ndc IS NOT NULL
-                   AND (
-                       p.product_ndc = d.product_ndc
-                       OR (p.packaging_ndcs IS NOT NULL AND p.packaging_ndcs LIKE CONCAT('%', d.product_ndc, '%'))
-                   )
+                    ON (
+                        d.ndc_9 IS NOT NULL AND p.product_ndc_9 = d.ndc_9
+                    ) OR (
+                        d.ndc_9 IS NULL AND d.product_ndc IS NOT NULL AND p.product_ndc = d.product_ndc
+                    )
             ),
             deduped AS (
                 SELECT * FROM enriched WHERE _dim_rank = 1
@@ -194,7 +194,7 @@ def build_gold_merge_sql(
     """
 
 
-def run_job(spark: SparkSession) -> bool:
+def run_job(spark: SparkSession, force: bool = False) -> bool:
     ensure_gold_mart_table(spark)
     if not spark.catalog.tableExists(SILVER_DISRUPTIONS_TABLE):
         print(f"[GOLD] Source {SILVER_DISRUPTIONS_TABLE} missing. Skipping.")
@@ -205,7 +205,7 @@ def run_job(spark: SparkSession) -> bool:
         return False
 
     wm = get_watermark(spark, PIPELINE_NAME)
-    if wm and wm.last_snapshot_id == latest_snap:
+    if not force and wm and wm.last_snapshot_id == latest_snap:
         print(f"[GOLD] Already up to date at Silver snapshot {latest_snap}.")
         return False
 

@@ -7,9 +7,10 @@ Usage:
     python cli.py status                 # Show container health
     python cli.py ingest                 # Stream live US Gov sources -> Kafka (all|ndc|disruptions|faers|nadac|rxnorm)
     python cli.py bronze                 # Unified Spark Streaming: 5 Kafka topics -> Bronze (S3A WAL)
-    python cli.py silver                 # Run Silver SCD2 Products + Disruptions (DLQ + PII + WAP)
+    python cli.py silver [--only ...]    # Unified Silver (5 tables: SCD2, DLQ, PII Vault, WAP)
     python cli.py replay-dlq             # Replay recovered rows from quarantine.dlq_events -> Silver
-    python cli.py gold                   # Build Gold Disruption Command Center (Nessie WAP)
+    python cli.py gold [--only ...]      # Unified Gold (4 marts: Disruptions, Safety, Pricing, Substitutes)
+    python cli.py gdpr-erase             # GDPR Article 17 crypto-shredding & Silver redaction
     python cli.py maintain [--dry-run]   # Unified Z-Order compaction + branch-safe GC
     python cli.py query [ns.table]       # Run sub-second embedded DuckDB SQL (0 containers)
     python cli.py lint                   # Run Ruff linter
@@ -82,9 +83,41 @@ def main(argv: list[str] | None = None) -> int:
     p_ingest.add_argument("--dry-run", action="store_true", help="Fetch and normalize without Kafka")
 
     sub.add_parser("bronze", help="Unified Spark Streaming: all Kafka topics -> Iceberg Bronze (S3A WAL)")
-    sub.add_parser("silver", help="Run Silver SCD2 Products + Disruptions (DLQ + PII Vault + Nessie WAP)")
+    p_silver = sub.add_parser(
+        "silver",
+        help="Unified Silver curation (Products, Disruptions, FAERS, NADAC Pricing, RxNorm + WAP)",
+    )
+    p_silver.add_argument(
+        "--only",
+        choices=["all", "products", "disruptions", "faers", "pricing", "rxnorm"],
+        default="all",
+        help="Run all Silver jobs or a single pipeline (default: all)",
+    )
+    p_silver.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignore watermarks and backfill selected Silver tables from Bronze",
+    )
     sub.add_parser("replay-dlq", help="Replay recovered records from quarantine.dlq_events into Silver")
-    sub.add_parser("gold", help="Build Gold Disruption Command Center (Nessie WAP)")
+    p_gold = sub.add_parser(
+        "gold",
+        help="Unified Gold serving marts (Disruptions, Safety, Pricing Impact, Substitutes + WAP)",
+    )
+    p_gold.add_argument(
+        "--only",
+        choices=["all", "disruptions", "safety", "pricing", "substitutes"],
+        default="all",
+        help="Run all Gold marts or a single mart (default: all)",
+    )
+    p_gold.add_argument(
+        "--force",
+        action="store_true",
+        help="Ignore watermarks and recompute selected Gold marts",
+    )
+    p_gdpr = sub.add_parser("gdpr-erase", help="GDPR Article 17 crypto-shredding and Silver redaction")
+    gdpr_group = p_gdpr.add_mutually_exclusive_group(required=True)
+    gdpr_group.add_argument("--token", help="Explicit PII token ID (tok_...)")
+    gdpr_group.add_argument("--raw-value", help="Raw PII value to tokenize and erase")
     p_maint = sub.add_parser("maintain", help="Unified Iceberg Z-Order compaction + branch-safe GC")
     p_maint.add_argument("--dry-run", action="store_true", help="Preview orphan cleanup without deleting")
     p_query = sub.add_parser("query", help="Run sub-second embedded DuckDB SQL against an Iceberg table")
@@ -120,14 +153,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "bronze":
         return _spark_submit("jobs/bronze/stream_to_bronze.py", driver_memory="2g")
     if args.command == "silver":
-        rc = _spark_submit("jobs/silver/build_scd2_products.py", driver_memory="1g")
-        if rc != 0:
-            return rc
-        return _spark_submit("jobs/silver/refine_disruptions.py", driver_memory="1g")
+        extra = ["--only", args.only] + (["--force"] if args.force else [])
+        return _spark_submit(
+            "jobs/silver/run_all_silver.py",
+            driver_memory="2g",
+            extra_args=extra,
+        )
     if args.command == "replay-dlq":
         return _spark_submit("jobs/silver/replay_dlq.py", driver_memory="1g")
     if args.command == "gold":
-        return _spark_submit("jobs/gold/build_disruption_marts.py", driver_memory="1g")
+        extra = ["--only", args.only] + (["--force"] if args.force else [])
+        return _spark_submit(
+            "jobs/gold/run_all_gold.py",
+            driver_memory="2g",
+            extra_args=extra,
+        )
+    if args.command == "gdpr-erase":
+        extra = ["--token", args.token] if args.token else ["--raw-value", args.raw_value]
+        return _spark_submit("jobs/maintenance/run_gdpr_erasure.py", driver_memory="1g", extra_args=extra)
     if args.command == "maintain":
         extra = ["--dry-run"] if args.dry_run else []
         return _spark_submit("jobs/maintenance/maintain_lakehouse.py", driver_memory="1g", extra_args=extra)

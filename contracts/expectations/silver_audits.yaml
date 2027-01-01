@@ -6,6 +6,7 @@ tables:
     min_rows: 1
     not_null:
       - product_ndc
+      - product_ndc_9
       - generic_name
       - labeler_name
       - effective_from
@@ -29,3 +30,36 @@ tables:
       source_type:
         - SHORTAGE
         - RECALL
+
+  nessie.silver.fact_safety_events:
+    min_rows: 1
+    not_null:
+      - safetyreportid
+      - is_serious
+      - is_death
+      - is_hospitalization
+    unique:
+      - safetyreportid
+
+  nessie.silver.dim_drug_pricing:
+    min_rows: 1
+    not_null:
+      - ndc
+      - ndc_11
+      - ndc_9
+      - nadac_per_unit
+      - effective_from
+      - is_current
+    unique_when_current:
+      filter: "is_current = true"
+      columns:
+        - ndc
+
+  nessie.silver.dim_rxnorm_map:
+    min_rows: 1
+    not_null:
+      - source_ndc
+      - source_ndc_9
+      - rxcui
+    unique:
+      - source_ndc
