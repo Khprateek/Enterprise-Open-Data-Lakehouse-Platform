@@ -1,68 +1,62 @@
-# Data Sources & Phased Expansion Roadmap
+# Next-Phase Roadmap — Enterprise Open Data Lakehouse Platform
 
-Complete master list of all free, official US Government data sources planned for the **Enterprise Open Data Lakehouse Platform (Pharmaceutical Supply Chain Intelligence)**. Every source joins cleanly on official standardized keys (`NDC`, `RxCUI`, `UNII`, `FEI`, `Company Name`).
-
----
-
-## Phase 1 — Core Foundation *(Implemented — Keyless)*
-* **Source 1A: openFDA National Drug Code (NDC) Directory**
-  * **Endpoint:** `https://api.fda.gov/drug/ndc.json` (also ~27 MB bulk zip via `https://api.fda.gov/download.json`)
-  * **Format / Scale:** JSON · ~130,000 active & discontinued drug SKUs
-  * **Join Key:** `product_ndc`, `packaging_ndcs`
-  * **Target Table:** `nessie.silver.dim_drug_products` (**SCD Type 2** catalog history)
-  * **Ingestion Script:** `sources/fda_ndc_loader.py` (streams directly to Kafka `events.ndc_catalog`; PySpark computes SHA-256 `record_hash` diffs for SCD Type 2)
-* **Source 1B: openFDA Drug Shortages**
-  * **Endpoint:** `https://api.fda.gov/drug/shortages.json`
-  * **Format / Scale:** Live JSON API · continuously updated active & resolved shortages
-  * **Join Key:** `product_ndc`, `generic_name`, `company_name`
-  * **Target Table:** `nessie.silver.fact_disruptions` (`source_type = 'SHORTAGE'`)
-  * **Ingestion Script:** `sources/fda_disruptions_poller.py`
-* **Source 1C: openFDA Drug Recall Enforcement Reports**
-  * **Endpoint:** `https://api.fda.gov/drug/enforcement.json`
-  * **Format / Scale:** Live JSON API · Class I / II / III drug recalls + lot codes (`code_info`)
-  * **Join Key:** `product_ndc`, `recalling_firm`, `recall_number`
-  * **Target Table:** `nessie.silver.fact_disruptions` (`source_type = 'RECALL'`) → `nessie.gold.mart_disruption_command_center`
-  * **Ingestion Script:** `sources/fda_disruptions_poller.py`
+> **Current Baseline (Complete & Live on `main`):**
+> All 5 keyless US Gov sources (`openFDA NDC`, `Shortages & Recalls`, `FAERS`, `CMS NADAC`, `NIH RxNorm`) are live end-to-end across Kafka -> Bronze -> 5 Silver tables (SCD2, DLQ, PII Vault, HIPAA NDC-11/9 conformance, 35 WAP audits) -> 4 Gold serving marts (28 WAP audits) -> Embedded DuckDB, GDPR Article 17 erasure, and Z-Order maintenance across all 18 Iceberg tables. See [README.md](README.md) and [docs/hipaa_ndc11_conformance.md](docs/hipaa_ndc11_conformance.md) for current architecture and live proofs.
+>
+> All upcoming work strictly adheres to the locked 5-container + embedded DuckDB stack in [DECISIONS.md](DECISIONS.md).
 
 ---
 
-## Phase 2 — Big-Data Scale, Privacy & Early Safety Signals *(Next — Keyless)*
-* **Source 2: openFDA FAERS Drug Adverse Events**
-  * **Endpoint:** `https://api.fda.gov/download.json` → `results.drug.event` (~1,800 quarterly `.json.zip` files) or live `https://api.fda.gov/drug/event.json`
-  * **Format / Scale:** Nested JSON · **2M–5M rows/year** (up to **100 GB+ / 18M+ rows** full history)
-  * **Join Key:** `product_ndc`, `unii`, `brand_name`, `receive_date`
-  * **Target Tables:** `nessie.bronze.raw_faers` → `nessie.silver.fact_safety_events` → `nessie.gold.mart_safety_early_warning`
-  * **DE Concepts Unlocked:**
-    * Event-time watermarking (`withWatermark("receive_date", "7 days")`) for late clinical reports
-    * Additive schema evolution across historical FAERS quarters
-    * Patient/reporter PII tokenization + isolated vault + **1-command GDPR Article 17 Right-to-Erasure** (`jobs/maintenance/run_gdpr_erasure.py`)
-    * Multi-million-row ZSTD-7 compression & Z-Order compaction benchmarks
+## Next 1 — Scale Benchmarking & Storage Engineering (`--scale big`)
+
+Prove real big-data engineering performance beyond dev slices on the existing 5-source pipeline:
+
+* **Full-Scale Ingestion & Backfill:** Run `python cli.py ingest --source all --scale big` (multi-quarter FAERS `.json.zip`, full CMS NADAC pricing history, and full ~130K openFDA NDC catalog -> `1M+` rows).
+* **Storage & Query Benchmarks (`docs/benchmarks.md`):**
+  * Measure raw JSON vs. Iceberg Parquet **ZSTD-7** compression ratio on SeaweedFS.
+  * Benchmark DuckDB query latency and file pruning **before vs. after** `python cli.py maintain` (bin-pack + Z-Order clustering + manifest rewrites).
+  * Validate multi-version SCD Type 2 price-change detection (`SPIKE_UNDER_SHORTAGE` and `PRICE_DRIFT` tiers) across multiple weekly CMS NADAC releases.
+* **Event-Time Streaming Watermarks:** Tune `maxOffsetsPerTrigger`, checkpoint recovery, and late-arriving FAERS clinical report handling under sustained load.
 
 ---
 
-## Phase 3 — Wholesale Drug Pricing & Margin Drift *(Planned — Keyless)*
-* **Source 3: CMS Medicaid NADAC (National Average Drug Acquisition Cost)**
-  * **Portal / Endpoint:** `https://data.medicaid.gov` (search *"NADAC (National Average Drug Acquisition Cost)"* — CSV/JSON API per year)
-  * **Format / Scale:** Weekly CSV/JSON · **1.5M+ rows/year**
-  * **Join Key:** Exact 11-digit `NDC` + `effective_date`
-  * **Target Tables:** `nessie.silver.dim_drug_pricing` (**SCD Type 2** price history) → `nessie.gold.mart_shortage_price_impact`
-  * **Business Outcome:** Quantifies exact `%` wholesale price spikes caused by active FDA shortages & tracks manufacturer price creep.
+## Next 2 — Observability, DLQ Replay Expansion & Analytics Layer *(0 Extra Containers)*
+
+Make pipeline health and Gold insights effortless to inspect without adding external BI or monitoring servers:
+
+* **Pipeline Run Telemetry (`nessie.ops._pipeline_runs`):**
+  * Log per-run metrics from `run_all_silver.py`, `run_all_gold.py`, and `maintain_lakehouse.py`: rows read/written, DLQ quarantine counts, WAP audit pass/fail counts, duration, and freshness lag (`ingested_at` vs. `transformed_at`).
+  * Queryable in milliseconds via `python cli.py query ops._pipeline_runs`.
+* **Multi-Domain DLQ Replay (`cli.py replay-dlq`):**
+  * Extend `jobs/silver/replay_dlq.py` beyond `drug_disruptions` so recovered poison pills for `faers_safety`, `nadac_pricing`, and `rxnorm_map` can also be replayed cleanly into Silver on a WAP branch.
+  * Add an automated PySpark JVM test proving quarantine -> fix -> replay -> Silver convergence.
+* **Curated DuckDB Analytical Playbook (`queries/` or `notebooks/`):**
+  * Ready-to-run SQL reports over all 4 Gold marts: Class I recall response, top FAERS safety signals, shortage-driven price spikes, clinical substitute lookup, and Iceberg time-travel (`AS OF` Nessie snapshot/branch comparison).
 
 ---
 
-## Phase 4 — Clinical Substitutes, Factory Inspections & AI Features *(Planned)*
-* **Source 4A: NIH / NLM RxNorm Clinical Drug Graph *(Keyless)***
-  * **Endpoints:** `https://rxnav.nlm.nih.gov/REST/ndcstatus.json?ndc=...`, `https://rxnav.nlm.nih.gov/REST/relatedndc`, `https://rxnav.nlm.nih.gov/REST/rxcui/{rxcui}/related.json`
-  * **Join Key:** `NDC` ↔ `RxCUI`
-  * **Target Table:** `nessie.gold.mart_substitute_recommender`
-  * **Business Outcome:** Automatically ranks **unaffected, non-recalled clinical equivalent NDCs** by lowest CMS NADAC unit price.
-* **Source 4B: FDA Data Dashboard — Plant Inspections & Import Refusals *(Free Email Key)***
-  * **Endpoints:**
-    * `https://api-datadashboard.fda.gov/v1/inspections_classifications` (`OAI` = Official Action Indicated failed inspection)
-    * `https://api-datadashboard.fda.gov/v1/compliance_actions` (Warning Letters)
-    * `https://api-datadashboard.fda.gov/v1/import_refusals`
-  * **Join Key:** `FEI` (Facility Establishment Identifier) & firm name
-  * **Target Table:** `nessie.gold.feat_supplier_risk` (**AI-Ready Point-in-Time Feature Table** tagged as immutable Nessie snapshot `ml-ready-v1`)
-  * **Future AI Plug-Ins (`ai/`):**
-    1. **ML Shortage/Recall Risk Predictor** trained on `gold.feat_supplier_risk` (OAI inspections + FAERS spikes + NADAC price jumps).
-    2. **LLM/RAG Recall Copilot** parsing unstructured `reason_for_recall` & `code_info` lot numbers against a buyer's NDC formulary.
+## Next 3 — Upstream Factory Risk (`FDA Data Dashboard`) & ML Feature Table
+
+Expand from *reactive* shortage/recall tracking to *predictive* upstream manufacturing risk:
+
+* **Source 6: FDA Data Dashboard *(Free Email API Key)***
+  * `https://api-datadashboard.fda.gov/v1/inspections_classifications` — failed factory inspections (`OAI` = Official Action Indicated).
+  * `https://api-datadashboard.fda.gov/v1/compliance_actions` — FDA Warning Letters.
+  * `https://api-datadashboard.fda.gov/v1/import_refusals` — border-rejected drug shipments.
+* **Entity Resolution & Join Keys:** Standardize `FEI` (Facility Establishment Identifier) + normalized manufacturer names (`recalling_firm` / `labeler_name`) in Silver (`silver.fact_facility_inspections`).
+* **AI-Ready Feature Table (`nessie.gold.feat_supplier_risk`):**
+  * Point-in-time feature table joining `OAI` inspections, 90-day recalls/shortages, FAERS serious/death rates, and NADAC price volatility per drug/manufacturer.
+  * Tag verified releases as immutable Nessie snapshots (e.g., `ml-ready-v1`) so downstream training jobs read leak-free, reproducible datasets.
+
+---
+
+## Next 4 — Cloud Storage Parity & Downstream AI Plug-Ins (`ai/`)
+
+Keep core Data Engineering clean while unlocking cloud portability and applied AI:
+
+* **Cloudflare R2 / AWS S3 Production Profile:**
+  * Validate end-to-end execution against live Cloudflare R2 (`S3_ENDPOINT=https://...`) with zero code changes via `.env` parity.
+  * Add scheduled batch workflow via GitHub Actions cron (zero orchestrator containers).
+* **Isolated AI Boundary (`ai/` — reads Nessie-tagged `gold.feat_*` & Gold marts only):**
+  1. **Shortage & Recall Risk Predictor:** Tabular ML model trained on `gold.feat_supplier_risk@ml-ready-v1` predicting 30–60 day disruption probability.
+  2. **Recall & Substitute Copilot:** Lightweight tool matching unstructured `reason_for_disruption` + lot `code_info` against a hospital formulary and recommending unaffected, lowest-cost equivalents from `gold.mart_substitute_recommender`.
